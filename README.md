@@ -1,24 +1,81 @@
-# GPU HASHER ULTRA v2.0
+# GPU Hasher Ultra
 
-**Complete Hashing Tool - 25+ Features**
+A desktop app for hashing, comparing and inspecting files, built with Electron. It works offline: files are processed on your own computer.
 
-## Features
-- Crypto: MD5, SHA-1, SHA-256, SHA3-256, HMAC, Salt
-- Image: pHash, Pixel Hash, Duplicate Finder
-- Video: Frame Hash, Video Analysis
-- Tools: Benchmarks, CSV Export, Integrity Check
+- 30 operations for general files, images, videos, documents and archives
+- Upload files or whole folders (including sub-folders) and tick exactly what to hash
+- File types are detected from file content, not only the extension
+- Large files are streamed in 4 MB chunks, with several worker threads
+- Shows the CPU, integrated GPU and dedicated GPU in the PC; optional CUDA hashing on NVIDIA
+- Results can be saved as CSV, JSON, PDF or HTML
 
-## Build & Run
-```bash
-BUILD.bat
+The full list of features and their limits is in [FEATURES.md](FEATURES.md).
+
+## Requirements
+
+| Needed for | Software |
+|---|---|
+| Running the app | Windows 11 (the only version tested), Node.js with npm |
+| NVIDIA GPU hashing (optional) | NVIDIA GPU, CUDA Toolkit, Visual Studio with C++ tools |
+| "Hash All Frames" and "Video Metadata" (optional) | FFmpeg and FFprobe on `PATH` |
+
+## Run
+
+Install the dependencies (first time only):
+
+```powershell
+npm install
 ```
 
-## Usage
-1. Run `GpuHasher.exe`
-2. Select feature from buttons
-3. Choose files/folders
-4. View results in list
-5. Export to CSV automatically
+Start the app:
 
-**100% Offline • GPU Accelerated • Professional GUI**
+```powershell
+npm start
+```
 
+Start with developer tools open:
+
+```powershell
+npm run dev
+```
+
+## GPU support (optional)
+
+Build the CUDA helper, `native/gpu_hash.exe`:
+
+```powershell
+.\build_gpu.bat
+```
+
+Without it the app hashes on the CPU. "Auto" also uses the CPU, which is faster for most work, especially large files.
+
+## How to use
+
+1. Pick an engine (Auto, CPU or GPU).
+2. Choose files or a folder, or drag and drop them.
+3. Tick the files and folders you want.
+4. Click an operation.
+5. View the results and save them if needed.
+
+## Project layout
+
+| Path | Contents |
+|---|---|
+| `src/main.js`, `src/preload.js` | Electron main process and the safe bridge to the UI |
+| `src/index.html`, `src/styles.css` | Interface |
+| `src/renderer.js`, `src/renderer_smart.js` | Upload, file browser, operations and results |
+| `src/features.js`, `src/media_hash.js` | HMAC, Merkle, duplicates, reports, audit chain, image and video hashing |
+| `src/hash_engine.js`, `src/hash_worker.js`, `src/hashers.js` | Streaming CPU and GPU hashing |
+| `src/tools.js`, `src/zip.js`, `src/docs.js`, `src/media_meta.js` | Analysis, archives, documents and metadata |
+| `src/backend.js`, `src/detect.js`, `src/report.js` | Hardware detection, file type detection, PDF/HTML reports |
+| `native/gpu_hash.cu`, `native/hash_core.h` | CUDA (C++) hashing helper |
+
+Most of the app is JavaScript. C++ is used only for the GPU helper in `native/`.
+
+`main.cu`, `backend/`, `core/`, `schema/`, `CMakeLists.txt`, `BUILD.bat` and `build_backend.bat` are from an earlier C++ prototype. The app does not use them.
+
+`demo-files/` holds local sample files and is not committed to git.
+
+## Status
+
+This is a working prototype, not a production release. See "Overall limits" in [FEATURES.md](FEATURES.md).

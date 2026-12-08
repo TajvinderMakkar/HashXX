@@ -1,7 +1,8 @@
 // Runs a hashing job on the engine the user picked.
 //   CPU: a pool of worker threads, streaming each file.
-//   GPU: native/gpu_hash.exe (CUDA) hashes small files in batches. A GPU thread
-//        is far too slow for one big file, so big files stay on the CPU.
+//   GPU: native/gpu_hash.exe (CUDA) streams many files side by side. One GPU
+//        thread is much slower than a CPU core, so it only wins with many files
+//        or many rounds.
 const { Worker } = require('worker_threads');
 const { spawn } = require('child_process');
 const readline = require('readline');
@@ -11,8 +12,6 @@ const os = require('os');
 
 // A packaged app cannot execute files from inside app.asar
 const GPU_EXE = path.join(__dirname, '..', 'native', 'gpu_hash.exe').replace('app.asar', 'app.asar.unpacked');
-const GPU_MAX_FILE = 4 * 1024 * 1024;   // must match gpu_hash.cu
-const GPU_BATCH_BYTES = 64 * 1024 * 1024;
 const GPU_BATCH_FILES = 1024;
 
 const gpuBackendReady = () => fs.existsSync(GPU_EXE);
@@ -24,15 +23,17 @@ function startGPU() {
   child.stdin.on('error', () => {});
 
   return {
-    async hash(paths, algorithm, rounds) {
-      child.stdin.write(`${algorithm} ${rounds} ${paths.length}\n${paths.join('\n')}\n`);
-      const out = [];
-      while (out.length < paths.length) {
+    // Calls onFile(position, hex or null) as files finish, onBytes as data is hashed
+    async hash(paths, algorithm, rounds, onFile, onBytes) {
+      child.stdin.write([`${algorithm} ${rounds} ${paths.length}`, ...paths, ''].join(String.fromCharCode(10)));
+      while (true) {
         const { value, done } = await lines.next();
         if (done) throw new Error('GPU process stopped');
-        out.push(value.startsWith('OK ') ? value.slice(3) : null);
+        if (value === 'END') return;
+        const [kind, first, second] = value.split(' ');
+        if (kind === 'P') onBytes(Number(first));
+        else if (kind === 'R') onFile(Number(first), second === 'ERR' ? null : second);
       }
-      return out;
     },
     stop: () => child.kill()
   };
@@ -42,34 +43,36 @@ async function runOnGPU(job, indexes, report) {
   const gpu = startGPU();
   job.stoppers.add(gpu.stop);
   const leftover = [];
-  let next = 0;
+  // Biggest first, so large files run side by side instead of one at the end
+  const order = [...indexes].sort((a, b) => job.files[b].size - job.files[a].size);
+  let unconfirmed = 0; // progress counted for files that are not finished yet
 
   try {
-    while (next < indexes.length && !job.cancelled) {
-      const batch = [];
-      let bytes = 0;
-      while (next < indexes.length && batch.length < GPU_BATCH_FILES && bytes < GPU_BATCH_BYTES) {
-        bytes += job.files[indexes[next]].size;
-        batch.push(indexes[next++]);
-      }
-
+    for (let start = 0; start < order.length && !job.cancelled; start += GPU_BATCH_FILES) {
+      const batch = order.slice(start, start + GPU_BATCH_FILES);
       const paths = batch.map(i => job.files[i].path);
-      const perAlgorithm = [];
-      for (const algorithm of job.algorithms) {
-        perAlgorithm.push(await gpu.hash(paths, algorithm, job.rounds));
-      }
+      const hashes = batch.map(() => ({}));
 
-      batch.forEach((index, n) => {
-        // Anything the GPU could not read is retried on the CPU for a real error message
-        if (perAlgorithm.some(list => !list[n])) return leftover.push(index);
-        const hashes = {};
-        job.algorithms.forEach((algorithm, a) => hashes[algorithm] = perAlgorithm[a][n]);
-        report.bytes(job.files[index].size);
-        report.result({ index, hashes, engine: 'GPU' });
-      });
+      for (const [a, algorithm] of job.algorithms.entries()) {
+        const last = a === job.algorithms.length - 1;
+        await gpu.hash(paths, algorithm, job.rounds, (n, hex) => {
+          if (hex) hashes[n][algorithm] = hex;
+          if (!last) return;
+          // Anything the GPU could not read is retried on the CPU for a real error message
+          if (Object.keys(hashes[n]).length < job.algorithms.length) return leftover.push(batch[n]);
+          unconfirmed -= job.files[batch[n]].size;
+          report.result({ index: batch[n], hashes: hashes[n], engine: 'GPU' });
+        }, bytes => {
+          // every algorithm reads the files again, so each pass is a share of the work
+          const share = bytes / job.algorithms.length;
+          unconfirmed += share;
+          report.bytes(share);
+        });
+      }
     }
   } catch (err) {
     if (!job.cancelled) report.warning(`GPU failed (${err.message}), CPU used instead`);
+    report.bytes(-Math.max(0, unconfirmed)); // the CPU will count these again
     const finished = report.finished();
     return indexes.filter(i => !finished.has(i));
   } finally {
@@ -139,10 +142,7 @@ function createJob({ files, algorithms, rounds = 1, engine = 'auto', key }, onPr
       let forCPU = files.map((f, i) => i);
       // "auto" uses the CPU: it is the faster choice for hashing files
       if (engine.startsWith('cuda') && !key && gpuBackendReady()) {
-        const small = forCPU.filter(i => files[i].size <= GPU_MAX_FILE);
-        const big = forCPU.filter(i => files[i].size > GPU_MAX_FILE);
-        const leftover = small.length ? await runOnGPU(job, small, report) : [];
-        forCPU = leftover.concat(big);
+        forCPU = await runOnGPU(job, forCPU, report);
       }
       await runOnCPU(job, forCPU, report);
       if (!job.cancelled && finished.size < files.length) {

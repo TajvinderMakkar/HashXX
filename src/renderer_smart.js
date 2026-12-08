@@ -430,7 +430,7 @@ async function runHashJob(files, algorithms, rounds, key) {
   const onCPU = rows.length - onGPU;
   const notes = [`${rows.length} of ${files.length} files in ${outcome.seconds.toFixed(1)}s`,
     [onGPU && `${onGPU} on GPU`, onCPU && `${onCPU} on CPU`].filter(Boolean).join(', '),
-    engine.startsWith('cuda') && onCPU ? (key ? 'HMAC runs on the CPU' : 'files over 4 MB always use the CPU') : '',
+    engine.startsWith('cuda') && key ? 'HMAC runs on the CPU' : '',
     outcome.cancelled ? 'cancelled' : '', outcome.warning];
   showResults(outcome.cancelled ? 'Cancelled' : 'Hash Results', rows, notes.filter(Boolean).join(' • '));
 }
