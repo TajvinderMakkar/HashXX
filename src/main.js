@@ -4,6 +4,9 @@ const path = require('path');
 const backend = require('./backend');
 const { createJob, gpuBackendReady } = require('./hash_engine');
 const { detectTypes } = require('./detect');
+const { runTool } = require('./tools');
+const { ffmpegAvailable } = require('./media_meta');
+const { reportHTML, writePDF } = require('./report');
 
 let mainWindow;
 
@@ -144,6 +147,60 @@ ipcMain.handle('save-csv', async (event, text) => {
   try {
     await fs.promises.writeFile(filePath, '\ufeff' + text, 'utf8');
     return { success: true };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
+
+// Document, archive, media and analysis tools, one file per call
+let toolAbort = null;
+
+ipcMain.handle('run-tool', async (event, { tool, path: file, options }) => {
+  toolAbort = new AbortController();
+  const result = await runTool(tool, file, options, toolAbort.signal);
+  // the full text is kept here; the screen only gets a preview
+  if (result.fullText !== undefined) {
+    result.textId = extractedTexts.push(result.fullText) - 1;
+    delete result.fullText;
+  }
+  return result;
+});
+const extractedTexts = [];
+
+ipcMain.handle('tool-cancel', () => toolAbort?.abort());
+ipcMain.handle('ffmpeg-available', () => ffmpegAvailable());
+
+async function saveAs(defaultName, extension, write) {
+  const { filePath } = await dialog.showSaveDialog(mainWindow, {
+    defaultPath: defaultName,
+    filters: [{ name: extension.toUpperCase(), extensions: [extension] }]
+  });
+  if (!filePath) return { success: false };
+  try {
+    await write(filePath);
+    return { success: true, path: filePath };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
+ipcMain.handle('save-file', (event, { defaultName, extension, content, textId }) =>
+  saveAs(defaultName, extension, target =>
+    fs.promises.writeFile(target, textId === undefined ? content : extractedTexts[textId], 'utf8')));
+
+ipcMain.handle('save-report', (event, { format, files, merkleRoot }) =>
+  saveAs(`hash-report.${format}`, format, target => {
+    const html = reportHTML({ files, merkleRoot });
+    return format === 'pdf' ? writePDF(BrowserWindow, html, target) : fs.promises.writeFile(target, html, 'utf8');
+  }));
+
+ipcMain.handle('open-json', async () => {
+  const { filePaths } = await dialog.showOpenDialog(mainWindow, {
+    properties: ['openFile'], filters: [{ name: 'JSON', extensions: ['json'] }]
+  });
+  if (!filePaths?.length) return { success: false };
+  try {
+    return { success: true, data: JSON.parse(await fs.promises.readFile(filePaths[0], 'utf8')) };
   } catch (err) {
     return { success: false, error: err.message };
   }

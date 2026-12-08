@@ -73,7 +73,7 @@ function waitFor(video, eventName) {
 }
 
 // Hash `count` frames spread evenly over the video
-async function computeFrameHashes(file, algorithm, count = 5) {
+async function sampleFrames(file, count, onFrame) {
   const video = document.createElement('video');
   const url = URL.createObjectURL(file);
   video.muted = true;
@@ -94,16 +94,13 @@ async function computeFrameHashes(file, algorithm, count = 5) {
     if (!width || !height) throw new Error('No video track found');
     if (!Number.isFinite(duration) || duration <= 0) throw new Error('Video duration is unknown');
 
-    const context = new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true });
     const frames = [];
     for (let i = 0; i < count; i++) {
       const time = duration * (i + 0.5) / count;
       const seeked = waitFor(video, 'seeked');
       video.currentTime = time;
       await seeked;
-      context.drawImage(video, 0, 0, width, height);
-      const rgba = context.getImageData(0, 0, width, height).data;
-      frames.push({ time, hash: await hashPixels(width, height, rgba, algorithm) });
+      frames.push(await onFrame(video, width, height, time));
     }
     return frames;
   } finally {
@@ -112,3 +109,60 @@ async function computeFrameHashes(file, algorithm, count = 5) {
     URL.revokeObjectURL(url);
   }
 }
+
+// Hash `count` frames spread evenly over the video
+function computeFrameHashes(file, algorithm, count = 5) {
+  let context;
+  return sampleFrames(file, count, async (video, width, height, time) => {
+    context = context || new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true });
+    context.drawImage(video, 0, 0, width, height);
+    const rgba = context.getImageData(0, 0, width, height).data;
+    return { time, hash: await hashPixels(width, height, rgba, algorithm) };
+  });
+}
+
+// pHash: shrink to 32x32 gray, take the low frequencies of a DCT, compare with the median.
+// Images that look alike get codes that differ in only a few of the 64 bits.
+function perceptualHash(source, width, height) {
+  // halve repeatedly before the final resize, so detail is averaged and not skipped
+  let current = source, w = width, h = height;
+  while (w > 64 && h > 64) {
+    w = Math.floor(w / 2);
+    h = Math.floor(h / 2);
+    const half = new OffscreenCanvas(w, h);
+    half.getContext('2d').drawImage(current, 0, 0, w, h);
+    current = half;
+  }
+  const context = new OffscreenCanvas(32, 32).getContext('2d', { willReadFrequently: true });
+  context.fillStyle = '#fff';
+  context.fillRect(0, 0, 32, 32);
+  context.drawImage(current, 0, 0, 32, 32);
+  const data = context.getImageData(0, 0, 32, 32).data;
+  const gray = Array.from({ length: 1024 }, (_, i) => 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2]);
+
+  const cos = Array.from({ length: 8 }, (_, u) => Array.from({ length: 32 }, (_, x) => Math.cos((2 * x + 1) * u * Math.PI / 64)));
+  const low = [];
+  for (let v = 0; v < 8; v++) {
+    for (let u = 0; u < 8; u++) {
+      let sum = 0;
+      for (let y = 0; y < 32; y++) {
+        for (let x = 0; x < 32; x++) sum += gray[y * 32 + x] * cos[u][x] * cos[v][y];
+      }
+      low.push(sum);
+    }
+  }
+  const sorted = low.slice(1).sort((a, b) => a - b);
+  const median = sorted[31];
+  const bits = low.map(value => value > median + 1e-6 ? '1' : '0').join('');
+  return BigInt('0b' + bits).toString(16).padStart(16, '0');
+}
+
+function hammingDistance(a, b) {
+  let x = BigInt('0x' + a) ^ BigInt('0x' + b);
+  let count = 0;
+  for (; x; x &= x - 1n) count++;
+  return count;
+}
+
+const computeFrameFingerprint = (file, count) =>
+  sampleFrames(file, count, (video, width, height) => perceptualHash(video, width, height));

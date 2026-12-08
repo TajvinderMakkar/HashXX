@@ -30,3 +30,6 @@ desktop.ini
 
 # Built GPU helper (build_gpu.bat)
 native/*.exe
+
+# Sample files for showing the features
+demo-files/

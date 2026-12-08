@@ -1,17 +1,17 @@
 // Hashes one file at a time off the main thread. The file is read in chunks,
 // so memory use stays the same for a 1 KB file and a 100 GB file.
 const { parentPort } = require('worker_threads');
-const { createHasher } = require('./hashers');
+const { createHasher, createHmacHasher } = require('./hashers');
 const fs = require('fs');
 
 const buffer = Buffer.allocUnsafe(4 * 1024 * 1024);
 
-parentPort.on('message', ({ path, algorithms, rounds }) => {
+parentPort.on('message', ({ path, algorithms, rounds, key }) => {
   let fd;
   try {
     fd = fs.openSync(path, 'r');
     // All algorithms are fed from a single read of the file
-    const hashers = algorithms.map(createHasher);
+    const hashers = algorithms.map(a => key ? createHmacHasher(a, key) : createHasher(a));
     let unreported = 0;
     let lastReport = Date.now();
     let length;

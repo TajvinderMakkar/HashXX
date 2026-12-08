@@ -1,0 +1,387 @@
+// Renderer side of the advanced, image, video, document, archive,
+// analysis and export features. Uses helpers from renderer_smart.js.
+
+const sha256Bytes = async bytes => (await window.api.hashBytes({ data: bytes, algorithm: 'sha256' })).hash;
+const textBytes = text => new TextEncoder().encode(text);
+const fromHex = hex => Uint8Array.from(hex.match(/../g), h => parseInt(h, 16));
+const concatBytes = (...parts) => {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  parts.reduce((offset, p) => { out.set(p, offset); return offset + p.length; }, 0);
+  return out;
+};
+const byPath = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+
+// ---------- Per-file tools that run in the main process ----------
+const TOOL_ACTIONS = {
+  'file-signature': ['signature', 'File Signatures'],
+  'entropy-analysis': ['entropy', 'Entropy Analysis'],
+  'archive-list': ['archive-list', 'Archive Contents', 'archive'],
+  'archive-hash-each': ['archive-hash', 'Hash of Every File Inside (SHA-256)', 'archive'],
+  'archive-verify': ['archive-verify', 'Archive Integrity', 'archive'],
+  'doc-text-extract': ['doc-text', 'Extracted Text', 'document'],
+  'doc-metadata': ['doc-meta', 'Document Metadata', 'document'],
+  'doc-hash-pages': ['doc-pages', 'Hash Per Page (SHA-256 of page text)', 'document'],
+  'image-metadata': ['image-meta', 'Image Metadata', 'image'],
+  'video-metadata': ['video-meta', 'Video Metadata', 'video'],
+  'frame-hash-all': ['video-frames', 'All Video Frames (SHA-256)', 'video']
+};
+
+const inCategory = (files, category) => files.filter(f =>
+  category === 'document' ? f.category === 'document' || f.category === 'text' : !category || f.category === category);
+
+// Calls `work` for every file, with progress and cancel
+async function forEachFile(files, label, work) {
+  const rows = [];
+  showJob(label);
+  for (let i = 0; i < files.length && !cancelled; i++) {
+    setProgress(i / files.length, `${label} ${i + 1}/${files.length}: ${files[i].name}`);
+    try {
+      rows.push(await work(files[i], i));
+    } catch (err) {
+      rows.push({ name: itemName(files[i]), lines: [], error: err.message });
+    }
+  }
+  endJob();
+  return rows;
+}
+
+async function runToolAction(actionId, selection) {
+  const [tool, title, category] = TOOL_ACTIONS[actionId];
+  const files = inCategory(selection, category);
+
+  const rows = await forEachFile(files, title, async item => {
+    const result = await window.api.runTool({ tool, path: item.file.path });
+    if (tool === 'image-meta' && !result.error) {
+      try {
+        const bitmap = await createImageBitmap(item.file);
+        result.lines.splice(1, 0, ['Dimensions', `${bitmap.width} × ${bitmap.height} pixels`]);
+        bitmap.close();
+      } catch (err) {
+        result.lines.splice(1, 0, ['Dimensions', 'Cannot decode this image']);
+      }
+    }
+    return { name: itemName(item), ...result };
+  });
+
+  showResults(title, rows, `${rows.length} of ${files.length} file(s)`);
+}
+
+// ---------- HMAC ----------
+function askKey() {
+  return new Promise(resolve => {
+    const dialog = document.getElementById('keyDialog');
+    const form = dialog.querySelector('form');
+    const input = document.getElementById('hmacKey');
+    input.value = '';
+    dialog.returnValue = '';
+    form.onsubmit = () => dialog.returnValue = 'ok';
+    dialog.onclose = () => resolve(dialog.returnValue === 'ok' && input.value
+      ? { key: input.value, algorithm: document.getElementById('hmacAlgo').value }
+      : null);
+    dialog.showModal();
+    input.focus();
+  });
+}
+
+async function runHMAC(files) {
+  const answer = await askKey();
+  if (!answer) return;
+  await runHashJob(files, [answer.algorithm], 1, answer.key);
+}
+
+// ---------- Merkle tree ----------
+// leaf = H(0x00 | path | 0x00 | file hash), node = H(0x01 | left | right).
+// An unpaired node moves up unchanged.
+async function merkleLevels(entries) {
+  let level = [];
+  for (const entry of entries) {
+    level.push(await sha256Bytes(concatBytes([0], textBytes(entry.name), [0], fromHex(entry.hash))));
+  }
+  const levels = [level];
+  while (level.length > 1) {
+    const next = [];
+    for (let i = 0; i < level.length; i += 2) {
+      next.push(i + 1 < level.length
+        ? await sha256Bytes(concatBytes([1], fromHex(level[i]), fromHex(level[i + 1])))
+        : level[i]);
+    }
+    levels.push(level = next);
+  }
+  return levels;
+}
+
+// SHA-256 (and any other algorithms) of the files, sorted by path
+async function hashEntries(files, algorithms = ['sha256']) {
+  const outcome = await hashFiles(files, algorithms, 1);
+  if (!outcome) return null;
+  if (outcome.cancelled) return null;
+  return files.map((item, i) => {
+    const result = outcome.results[i];
+    return {
+      name: itemName(item), size: item.size, type: item.type, path: item.file.path,
+      hash: result?.hashes?.sha256, hashes: result?.hashes,
+      error: result?.error || (result ? undefined : 'Not hashed')
+    };
+  }).sort(byPath);
+}
+
+// Stop if any file failed: a tree or chain with holes would be misleading
+function requireAll(entries, title) {
+  const failed = entries.filter(e => e.error);
+  if (!failed.length) return true;
+  showResults(title, failed.map(e => ({ name: e.name, lines: [], error: e.error })),
+    `Not created: ${failed.length} file(s) could not be read`);
+  return false;
+}
+
+async function runMerkle(files) {
+  const entries = await hashEntries(files);
+  if (!entries || !requireAll(entries, 'Merkle Tree')) return;
+  showJob('Building Merkle tree...');
+  const levels = await merkleLevels(entries);
+  endJob();
+
+  const root = levels[levels.length - 1][0];
+  const rows = [{ name: '🌳 Merkle root', lines: [['ROOT', root]] }];
+  levels.slice(0, -1).reverse().forEach((level, depth) => {
+    const leaves = depth === levels.length - 2;
+    rows.push({
+      name: leaves ? 'Leaves (one per file)' : `Level ${depth + 1}`,
+      lines: level.slice(0, 100).map((hash, i) => [leaves ? entries[i].name : `Node ${i + 1}`, hash]),
+      all: level.map((hash, i) => [leaves ? entries[i].name : `Node ${i + 1}`, hash])
+    });
+  });
+  showResults('Merkle Tree (SHA-256)', rows, `${entries.length} file(s), ${levels.length} level(s)`,
+    [['Save tree (JSON)', () => saveText('merkle-tree.json', 'json',
+      JSON.stringify({ root, files: entries.map(e => ({ path: e.name, sha256: e.hash })), levels }, null, 2))]]);
+}
+
+// ---------- Duplicates and comparison ----------
+async function runDuplicates(files) {
+  // Only files with the same size can be identical, so only those get hashed
+  const bySize = new Map();
+  files.forEach(f => bySize.set(f.size, [...(bySize.get(f.size) || []), f]));
+  const candidates = [...bySize.values()].filter(group => group.length > 1).flat();
+
+  const entries = candidates.length ? await hashEntries(candidates) : [];
+  if (!entries) return;
+  const groups = new Map();
+  entries.filter(e => !e.error).forEach(e => groups.set(e.hash, [...(groups.get(e.hash) || []), e]));
+  const duplicates = [...groups.values()].filter(group => group.length > 1);
+  const wasted = duplicates.reduce((sum, g) => sum + g[0].size * (g.length - 1), 0);
+
+  const rows = duplicates.map((group, i) => ({
+    name: `Group ${i + 1}: ${group.length} identical files (${formatSize(group[0].size)} each)`,
+    lines: [['SHA256', group[0].hash], ...group.map((e, n) => [`Copy ${n + 1}`, e.name])]
+  }));
+  entries.filter(e => e.error).forEach(e => rows.push({ name: e.name, lines: [], error: e.error }));
+  if (!duplicates.length) rows.unshift({ name: '✅ No duplicates found', lines: [] });
+  showResults('Duplicate Detection', rows,
+    `${files.length} file(s) checked, ${duplicates.length} group(s), ${formatSize(wasted)} can be freed`);
+}
+
+async function runCompare(files) {
+  if (files.length < 2) return alert('Compare karne ke liye kam se kam 2 files select karo');
+  const [reference, ...others] = files;
+  const rows = await forEachFile(others, 'Comparing', async item => ({
+    name: `${itemName(reference)}  ⇄  ${itemName(item)}`,
+    ...await window.api.runTool({ tool: 'compare', path: reference.file.path, options: { other: item.file.path } })
+  }));
+  showResults('File Comparison', rows, `Every file is compared with the first one: ${itemName(reference)}`);
+}
+
+// ---------- Perceptual hashes (similar images and videos) ----------
+const SIMILAR_BITS = 10; // out of 64
+
+async function perceptualOfFile(file) {
+  const bitmap = await createImageBitmap(file);
+  try {
+    return perceptualHash(bitmap, bitmap.width, bitmap.height);
+  } finally {
+    bitmap.close();
+  }
+}
+
+const similarity = distance => `${Math.round((1 - distance / 64) * 100)}% similar`;
+
+async function runPerceptual(selection) {
+  const images = inCategory(selection, 'image');
+  const hashes = [];
+  const rows = await forEachFile(images, 'Perceptual hashing', async item => {
+    const hash = await perceptualOfFile(item.file);
+    hashes.push({ name: itemName(item), hash });
+    return { name: itemName(item), lines: [['pHash', hash]] };
+  });
+
+  // Comparing every pair is only practical for a moderate number of images
+  const matches = [];
+  for (let i = 0; i < Math.min(hashes.length, 2000); i++) {
+    for (let j = i + 1; j < Math.min(hashes.length, 2000); j++) {
+      const distance = hammingDistance(hashes[i].hash, hashes[j].hash);
+      if (distance <= SIMILAR_BITS) matches.push([similarity(distance), `${hashes[i].name}  ≈  ${hashes[j].name}`]);
+    }
+  }
+  if (matches.length) rows.unshift({ name: '🔎 Similar images', lines: matches.slice(0, 100), all: matches });
+  showResults('Perceptual Hashes', rows, `${images.length} image(s), ${matches.length} similar pair(s)`);
+}
+
+async function runImageDuplicates(selection) {
+  const images = inCategory(selection, 'image');
+  const entries = [];
+  const rows = await forEachFile(images, 'Checking images', async item => {
+    const pixels = (await computePixelHash(item.file, 'sha256')).hash;
+    entries.push({ name: itemName(item), pixels, phash: await perceptualOfFile(item.file) });
+    return null;
+  });
+
+  // Group: same pixels, or looks the same (perceptual hash very close)
+  const groups = [];
+  entries.forEach(entry => {
+    const group = groups.find(g => g[0].pixels === entry.pixels || hammingDistance(g[0].phash, entry.phash) <= 5);
+    group ? group.push(entry) : groups.push([entry]);
+  });
+
+  const out = groups.filter(g => g.length > 1).map((group, i) => ({
+    name: `Group ${i + 1}: ${group.length} matching images`,
+    lines: group.map(e => [e.pixels === group[0].pixels ? 'Same pixels' : 'Looks similar', e.name])
+  }));
+  if (!out.length) out.push({ name: '✅ No duplicate images found', lines: [] });
+  showResults('Duplicate Images', out.concat(rows.filter(r => r?.error)), `${images.length} image(s) checked`);
+}
+
+async function runVideoFingerprint(selection) {
+  const videos = inCategory(selection, 'video');
+  const prints = [];
+  const rows = await forEachFile(videos, 'Fingerprinting', async item => {
+    const frames = await computeFrameFingerprint(item.file, 16);
+    const fingerprint = await sha256Bytes(textBytes(frames.join('')));
+    prints.push({ name: itemName(item), frames });
+    return { name: itemName(item), lines: [['Fingerprint', fingerprint], ['Visual code', frames.join(' ')]] };
+  });
+
+  const matches = [];
+  for (let i = 0; i < prints.length; i++) {
+    for (let j = i + 1; j < prints.length; j++) {
+      const distance = prints[i].frames.reduce((sum, h, k) => sum + hammingDistance(h, prints[j].frames[k]), 0) / 16;
+      if (distance <= SIMILAR_BITS) matches.push([similarity(distance), `${prints[i].name}  ≈  ${prints[j].name}`]);
+    }
+  }
+  if (matches.length) rows.unshift({ name: '🔎 Similar videos', lines: matches });
+  showResults('Video Fingerprints', rows, `${videos.length} video(s), 16 frames each, ${matches.length} similar pair(s)`);
+}
+
+// ---------- Export and reports ----------
+async function saveText(defaultName, extension, content) {
+  const saved = await window.api.saveFile({ defaultName, extension, content });
+  if (saved.error) alert('Error: ' + saved.error);
+  else if (saved.success) alert('Saved: ' + saved.path);
+}
+
+async function collectRecords(files) {
+  const entries = await hashEntries(files, ['sha256', 'md5']);
+  if (!entries) return null;
+  const records = entries.map(e => ({
+    file: e.name, type: e.type, size: e.size,
+    sha256: e.hashes?.sha256, md5: e.hashes?.md5, error: e.error
+  }));
+  const readable = entries.filter(e => !e.error);
+  const levels = readable.length ? await merkleLevels(readable) : [['-']];
+  return { records, merkleRoot: levels[levels.length - 1][0] };
+}
+
+const recordRows = records => records.map(r => ({
+  name: r.file, error: r.error,
+  lines: r.error ? [] : [['SHA256', r.sha256], ['MD5', r.md5]]
+}));
+
+async function runExportJSON(files) {
+  const data = await collectRecords(files);
+  if (!data) return;
+  const content = JSON.stringify({
+    generatedAt: new Date().toISOString(), fileCount: data.records.length,
+    merkleRoot: data.merkleRoot, files: data.records
+  }, null, 2);
+  const save = () => saveText('hashes.json', 'json', content);
+  showResults('Export JSON', recordRows(data.records), `${data.records.length} file(s) ready`, [['Save JSON', save]]);
+  await save();
+}
+
+async function runReport(files) {
+  const data = await collectRecords(files);
+  if (!data) return;
+  const save = async format => {
+    const saved = await window.api.saveReport({ format, files: data.records, merkleRoot: data.merkleRoot });
+    if (saved.error) alert('Error: ' + saved.error);
+    else if (saved.success) alert('Saved: ' + saved.path);
+  };
+  showResults('Report', recordRows(data.records), `${data.records.length} file(s) ready`,
+    [['Save PDF', () => save('pdf')], ['Save HTML', () => save('html')]]);
+}
+
+// Each entry's hash covers the previous one, so any edit breaks the chain
+const chainHash = (previous, e) =>
+  sha256Bytes(textBytes(JSON.stringify([previous, e.index, e.file, e.size, e.sha256])));
+
+async function verifyChain(current) {
+  const opened = await window.api.openJSON();
+  if (!opened.success) return opened.error && alert('Error: ' + opened.error);
+  const chain = opened.data?.chain;
+  if (!Array.isArray(chain)) return alert('Ye audit chain file nahi hai');
+
+  const problems = [];
+  let previous = '0'.repeat(64);
+  for (const entry of chain) {
+    if (entry.previous !== previous || entry.hash !== await chainHash(previous, entry)) {
+      problems.push(['Chain broken', `entry ${entry.index} (${entry.file}) was edited`]);
+    }
+    previous = entry.hash;
+  }
+  if (chain.length && opened.data.head !== previous) problems.push(['Chain broken', 'entries were added or removed at the end']);
+
+  const now = new Map(current.map(e => [e.name, e.hash]));
+  chain.forEach(entry => {
+    if (!now.has(entry.file)) problems.push(['Missing', entry.file]);
+    else if (now.get(entry.file) !== entry.sha256) problems.push(['Changed', entry.file]);
+    now.delete(entry.file);
+  });
+  now.forEach((hash, name) => problems.push(['New file', name]));
+
+  showResults('Audit Verification', [problems.length
+    ? { name: `❌ ${problems.length} problem(s) found`, lines: problems.slice(0, 200), all: problems }
+    : { name: '✅ Chain is intact and every file is unchanged', lines: [['Entries', String(chain.length)]] }],
+    'Compared the saved chain with the files selected now',
+    [['Verify another chain', () => verifyChain(current)]]);
+}
+
+async function runAuditChain(files) {
+  const entries = await hashEntries(files);
+  if (!entries || !requireAll(entries, 'Audit Chain')) return;
+
+  const chain = [];
+  let previous = '0'.repeat(64);
+  for (const [index, e] of entries.entries()) {
+    const link = { index, file: e.name, size: e.size, sha256: e.hash, previous };
+    previous = link.hash = await chainHash(previous, link);
+    chain.push(link);
+  }
+  const content = JSON.stringify({ createdAt: new Date().toISOString(), head: previous, chain }, null, 2);
+
+  showResults('Audit Chain', [
+    { name: '🔗 Chain head', lines: [['HEAD', previous]] },
+    ...chain.map(c => ({ name: `#${c.index} ${c.file}`, lines: [['SHA256', c.sha256], ['Link', c.hash]] }))
+  ], `${chain.length} link(s). Save it now, verify later to see what changed.`,
+    [['Save chain', () => saveText('audit-chain.json', 'json', content)], ['Verify saved chain', () => verifyChain(entries)]]);
+}
+
+const FEATURE_ACTIONS = {
+  'hash-hmac': runHMAC,
+  'hash-merkle': runMerkle,
+  'perceptual-hash': runPerceptual,
+  'duplicate-images': runImageDuplicates,
+  'video-fingerprint': runVideoFingerprint,
+  'compare-files': runCompare,
+  'duplicate-detect': runDuplicates,
+  'export-json': runExportJSON,
+  'export-report': runReport,
+  'chain-audit': runAuditChain
+};

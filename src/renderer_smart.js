@@ -160,6 +160,9 @@ function selectAllHere() { setSelected(currentFolder.ids, true); }
 function clearSelection() { setSelected([...selected], false); }
 
 // Get ALL available features based on file categories (25+ features)
+let hasFFmpeg = false;
+window.api.ffmpegAvailable().then(found => hasFFmpeg = found);
+
 function suggestActions() {
   const container = document.getElementById('suggestedActions');
   const detectedFiles = [...selected].sort((a, b) => a - b).map(id => allItems[id]);
@@ -173,7 +176,7 @@ function suggestActions() {
   const categories = {
     image: detectedFiles.filter(f => f.category === 'image').length,
     video: detectedFiles.filter(f => f.category === 'video').length,
-    document: detectedFiles.filter(f => f.category === 'document').length,
+    document: detectedFiles.filter(f => f.category === 'document' || f.category === 'text').length,
     archive: detectedFiles.filter(f => f.category === 'archive').length,
     any: detectedFiles.length
   };
@@ -275,9 +278,7 @@ function suggestActions() {
     ]
   });
   
-  // Only these are implemented; the rest show as "Soon"
-  const ready = new Set(['hash-md5', 'hash-sha1', 'hash-sha256', 'hash-sha3', 'hash-all-algos',
-    'hash-rounds-100', 'hash-rounds-1000', 'pixel-hash', 'frame-hash-5']);
+  const needsFFmpeg = new Set(['frame-hash-all', 'video-metadata']);
 
   // Render sections
   sections.forEach(section => {
@@ -291,10 +292,10 @@ function suggestActions() {
     section.features.forEach(feature => {
       const card = document.createElement('button');
       card.className = 'feature-card';
-      card.disabled = !ready.has(feature.id);
+      card.disabled = needsFFmpeg.has(feature.id) && !hasFFmpeg;
       card.onclick = () => executeAction(feature.id, detectedFiles);
       card.innerHTML = `
-        <span class="feature-name">${feature.name}${card.disabled ? '<em>Soon</em>' : ''}</span>
+        <span class="feature-name">${feature.name}${card.disabled ? '<em>needs FFmpeg</em>' : ''}</span>
         <span class="feature-desc">${feature.desc}</span>
       `;
       grid.appendChild(card);
@@ -313,6 +314,9 @@ async function executeAction(actionId, files) {
   if (actionId === 'pixel-hash' || actionId === 'frame-hash-5') showJob('Starting...');
   
   try {
+    if (TOOL_ACTIONS[actionId]) return await runToolAction(actionId, uploadedFiles);
+    if (FEATURE_ACTIONS[actionId]) return await FEATURE_ACTIONS[actionId](uploadedFiles);
+    
     switch(actionId) {
       case 'hash-md5':
         await hashAllFiles(uploadedFiles, 'md5', 1);
@@ -342,8 +346,7 @@ async function executeAction(actionId, files) {
         await frameHashVideos(uploadedFiles.filter(f => f.category === 'video'));
         break;
       default:
-        alert('Feature coming soon: ' + actionId);
-        hideLoading();
+        endJob();
     }
   } catch (err) {
     endJob();
@@ -374,11 +377,13 @@ function endJob() {
 function cancelHashing() {
   cancelled = true;
   window.api.cancelJob();
+  window.api.cancelTool();
 }
 
 const itemName = item => item.fullPath || item.path || item.name;
 
-async function runHashJob(files, algorithms, rounds) {
+// Hashes the files and returns { results, cancelled, warning, engine, seconds }
+async function hashFiles(files, algorithms, rounds, key) {
   const collected = new Array(files.length);
   const started = Date.now();
   const engine = localStorage.getItem('selectedEngine') || 'auto';
@@ -393,28 +398,39 @@ async function runHashJob(files, algorithms, rounds) {
 
   const outcome = await window.api.hashJob({
     files: files.map(item => ({ path: item.file.path, size: item.size })),
-    algorithms, rounds, engine
+    algorithms, rounds, engine, key
   });
   // let the last progress message arrive
   await new Promise(resolve => setTimeout(resolve, 50));
   endJob();
-  if (!outcome.success) return alert('Error: ' + outcome.error);
+  if (!outcome.success) {
+    alert('Error: ' + outcome.error);
+    return null;
+  }
+  return { ...outcome, results: collected, engine, seconds: (Date.now() - started) / 1000 };
+}
+
+async function runHashJob(files, algorithms, rounds, key) {
+  const outcome = await hashFiles(files, algorithms, rounds, key);
+  if (!outcome) return;
+  const { results: collected, engine } = outcome;
+  const prefix = key ? 'HMAC-' : '';
 
   const rows = [];
   collected.forEach(r => {
     if (!r) return; // not reached before Cancel
     rows.push({
       name: itemName(files[r.index]),
-      lines: r.error ? [] : algorithms.map(a => [a.toUpperCase(), r.hashes[a]]),
+      lines: r.error ? [] : algorithms.map(a => [prefix + a.toUpperCase(), r.hashes[a]]),
       error: r.error
     });
   });
 
   const onGPU = collected.filter(r => r?.engine === 'GPU').length;
   const onCPU = rows.length - onGPU;
-  const notes = [`${rows.length} of ${files.length} files in ${((Date.now() - started) / 1000).toFixed(1)}s`,
+  const notes = [`${rows.length} of ${files.length} files in ${outcome.seconds.toFixed(1)}s`,
     [onGPU && `${onGPU} on GPU`, onCPU && `${onCPU} on CPU`].filter(Boolean).join(', '),
-    engine.startsWith('cuda') && onCPU ? 'files over 4 MB always use the CPU' : '',
+    engine.startsWith('cuda') && onCPU ? (key ? 'HMAC runs on the CPU' : 'files over 4 MB always use the CPU') : '',
     outcome.cancelled ? 'cancelled' : '', outcome.warning];
   showResults(outcome.cancelled ? 'Cancelled' : 'Hash Results', rows, notes.filter(Boolean).join(' • '));
 }
@@ -469,9 +485,13 @@ function hashLine(label, hash) {
 function addResult(list, row) {
   const item = document.createElement('div');
   item.className = 'result-item';
-  item.innerHTML = `<div class="result-name">${escapeHTML(row.name)}</div>` + (row.error
-    ? `<div class="result-error">❌ ${escapeHTML(row.error)}</div>`
-    : row.lines.map(([label, hash]) => hashLine(label, hash)).join(''));
+  const total = row.all?.length || 0;
+  item.innerHTML = `<div class="result-name">${escapeHTML(row.name)}</div>`
+    + (row.error ? `<div class="result-error">❌ ${escapeHTML(row.error)}</div>` : '')
+    + (row.lines || []).map(([label, value]) => hashLine(label, value)).join('')
+    + (total > row.lines?.length ? `<p class="note">${total} entries in total: Save CSV has all of them</p>` : '')
+    + (row.text !== undefined ? `<pre class="result-text">${escapeHTML(row.text)}</pre>` : '')
+    + (row.textId !== undefined ? '<button class="btn btn-secondary btn-sm save-text">Save full text</button>' : '');
   item.querySelectorAll('.copy-btn').forEach(button => {
     button.onclick = async () => {
       await navigator.clipboard.writeText(button.dataset.hash);
@@ -479,6 +499,12 @@ function addResult(list, row) {
       setTimeout(() => button.textContent = 'Copy', 1200);
     };
   });
+  const saveButton = item.querySelector('.save-text');
+  if (saveButton) {
+    saveButton.onclick = () => window.api.saveFile({
+      defaultName: row.name.split('/').pop() + '.txt', extension: 'txt', textId: row.textId
+    });
+  }
   list.appendChild(item);
 }
 
@@ -488,27 +514,39 @@ function toCSV(rows) {
     if (/^[=+\-@]/.test(text)) text = "'" + text; // spreadsheets would run it as a formula
     return `"${text.replace(/"/g, '""')}"`;
   };
-  const lines = ['file,type,hash,error'];
-  rows.forEach(row => (row.error ? [['', '']] : row.lines).forEach(([label, hash]) =>
-    lines.push([row.name, label, hash, row.error || ''].map(cell).join(','))));
+  const lines = ['file,field,value,error'];
+  rows.forEach(row => {
+    const values = row.error ? [['', '']] : (row.all || row.lines);
+    values.forEach(([label, value]) => lines.push([row.name, label, value, row.error || ''].map(cell).join(',')));
+  });
   return lines.join('\r\n');
 }
 
 // Shows 200 results at a time; Save CSV always has all of them
-function showResults(title, rows, note) {
+function showResults(title, rows, note, actions = []) {
   const panel = document.getElementById('resultsPanel');
   panel.style.display = 'block';
   panel.innerHTML = `
     <div class="toolbar">
-      <h3>✅ ${escapeHTML(title)}</h3>
+      <h3>${escapeHTML(title)}</h3>
       <button class="btn btn-secondary btn-sm">Save CSV</button>
     </div>
     <p class="note">${escapeHTML(note)}</p>
     <div></div>
     <button class="btn btn-secondary show-more"></button>`;
-  const [save, more] = panel.querySelectorAll('.btn');
+  const toolbar = panel.querySelector('.toolbar');
+  const save = toolbar.querySelector('button');
+  const more = panel.querySelector('.show-more');
   const list = more.previousElementSibling;
   let shown = 0;
+
+  actions.forEach(([label, run]) => {
+    const button = document.createElement('button');
+    button.className = 'btn btn-primary btn-sm';
+    button.textContent = label;
+    button.onclick = run;
+    toolbar.appendChild(button);
+  });
 
   const showMore = () => {
     rows.slice(shown, shown + 200).forEach(row => addResult(list, row));

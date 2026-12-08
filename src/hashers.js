@@ -217,4 +217,23 @@ function createHasher(algorithm) {
   };
 }
 
-module.exports = { createHasher };
+// HMAC (keyed hash). SHA3 is built by hand, with its 136 byte block size.
+function createHmacHasher(algorithm, key) {
+  if (algorithm !== 'sha3') {
+    const hmac = crypto.createHmac(['md5', 'sha1', 'sha256'].includes(algorithm) ? algorithm : 'sha256', key);
+    return {
+      update(data) { hmac.update(data); return this; },
+      digest: () => hmac.digest('hex')
+    };
+  }
+  let secret = Buffer.from(key);
+  if (secret.length > RATE) secret = Buffer.from(new Sha3().update(secret).digest(), 'hex');
+  const pad = value => Uint8Array.from({ length: RATE }, (_, i) => (secret[i] || 0) ^ value);
+  const inner = new Sha3().update(pad(0x36));
+  return {
+    update(data) { inner.update(data); return this; },
+    digest: () => new Sha3().update(pad(0x5c)).update(Buffer.from(inner.digest(), 'hex')).digest()
+  };
+}
+
+module.exports = { createHasher, createHmacHasher };

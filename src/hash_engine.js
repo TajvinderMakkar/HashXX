@@ -96,7 +96,7 @@ function runOnCPU(job, indexes, report) {
         return stop();
       }
       current = indexes[next++];
-      worker.postMessage({ path: job.files[current].path, algorithms: job.algorithms, rounds: job.rounds });
+      worker.postMessage({ path: job.files[current].path, algorithms: job.algorithms, rounds: job.rounds, key: job.key });
     };
 
     worker.on('message', message => {
@@ -114,8 +114,8 @@ function runOnCPU(job, indexes, report) {
 }
 
 // files: [{ path, size }]. onProgress gets new results a few times a second.
-function createJob({ files, algorithms, rounds = 1, engine = 'auto' }, onProgress) {
-  const job = { files, algorithms, rounds, cancelled: false, stoppers: new Set() };
+function createJob({ files, algorithms, rounds = 1, engine = 'auto', key }, onProgress) {
+  const job = { files, algorithms, rounds, key, cancelled: false, stoppers: new Set() };
   const finished = new Set();
   const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
   let doneBytes = 0;
@@ -138,7 +138,7 @@ function createJob({ files, algorithms, rounds = 1, engine = 'auto' }, onProgres
     try {
       let forCPU = files.map((f, i) => i);
       // "auto" uses the CPU: it is the faster choice for hashing files
-      if (engine.startsWith('cuda') && gpuBackendReady()) {
+      if (engine.startsWith('cuda') && !key && gpuBackendReady()) {
         const small = forCPU.filter(i => files[i].size <= GPU_MAX_FILE);
         const big = forCPU.filter(i => files[i].size > GPU_MAX_FILE);
         const leftover = small.length ? await runOnGPU(job, small, report) : [];

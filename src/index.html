@@ -259,6 +259,24 @@
       </div>
     </main>
 
+    <!-- HMAC key -->
+    <dialog id="keyDialog">
+      <form method="dialog">
+        <h3>HMAC with Salt / Key</h3>
+        <input type="text" id="hmacKey" placeholder="Secret key or salt likho" autocomplete="off" required>
+        <select id="hmacAlgo">
+          <option value="sha256" selected>HMAC-SHA256</option>
+          <option value="sha1">HMAC-SHA1</option>
+          <option value="md5">HMAC-MD5</option>
+          <option value="sha3">HMAC-SHA3-256</option>
+        </select>
+        <div class="upload-buttons">
+          <button type="submit" class="btn btn-primary">Hash</button>
+          <button type="button" class="btn btn-secondary" onclick="document.getElementById('keyDialog').close()">Cancel</button>
+        </div>
+      </form>
+    </dialog>
+
     <!-- Loading Overlay -->
     <div class="loading-overlay" id="loadingOverlay" style="display: none;">
       <div class="spinner"></div>
@@ -272,6 +290,7 @@
 
   <script src="media_hash.js"></script>
   <script src="renderer_smart.js"></script>
+  <script src="features.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>
