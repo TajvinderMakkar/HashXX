@@ -1,12 +1,80 @@
 // Initialize app
 document.addEventListener('DOMContentLoaded', () => {
+  console.log('DOM Loaded - Initializing app...');
+  renderDevicePanel(); // NEW: Render device selection first
   initTabs();
   initFileInputs();
   initHMACToggle();
   initEventListeners();
   initSmartUpload();
   checkGPUStatus();
+  console.log('App initialized successfully');
 });
+
+// Job tracking for multi-file hashing (prevents collisions)
+const jobs = new Map(); // jobId -> { file, state, element }
+
+// Render device selection panel
+async function renderDevicePanel() {
+  try {
+    const container = document.getElementById('deviceCards');
+    container.innerHTML = '<p class="note">Hardware detect ho raha hai...</p>';
+    const devices = await window.api.getDevices();
+    // A saved engine that no longer exists falls back to Auto
+    const usable = ['auto', 'cpu', ...devices.gpus.filter(g => g.cuda && devices.gpuBackend).map(g => `cuda:${g.id}`)];
+    let saved = localStorage.getItem('selectedEngine');
+    if (!usable.includes(saved)) saved = 'auto';
+    localStorage.setItem('selectedEngine', saved);
+    
+    container.innerHTML = '';
+    
+    // Auto option
+    addDeviceCard('auto', 'Auto (Recommended)', 'Uses the CPU: fastest for most files', 'auto', false, saved, container);
+    
+    // CPU
+    addDeviceCard('cpu', devices.cpu.name, `${devices.cpu.threads} Threads`, 'cpu', false, saved, container);
+    
+    // GPUs
+    devices.gpus.forEach(gpu => {
+      const id = gpu.cuda ? `cuda:${gpu.id}` : `gpu:${gpu.id}`;
+      const memory = gpu.kind === 'igpu' ? 'Shared memory' : `${(gpu.vram_mb / 1024).toFixed(1)} GB VRAM`;
+      const ready = gpu.cuda && devices.gpuBackend;
+      const subtitle = memory + (ready ? ' • CUDA ready'
+        : gpu.cuda ? ' • run build_gpu.bat to enable' : ' • hashing not supported');
+      addDeviceCard(id, gpu.name, subtitle, gpu.kind, !ready, saved, container);
+    });
+    
+    await window.api.selectEngine(saved);
+    
+  } catch (err) {
+    console.error('Device panel render failed:', err);
+    document.getElementById('deviceCards').innerHTML = '<p style="color: #ef4444;">Failed to load devices</p>';
+  }
+}
+
+function addDeviceCard(value, name, subtitle, badge, disabled, selected, container) {
+  const card = document.createElement('label');
+  card.className = 'dev' + (disabled ? ' off' : '') + (selected === value ? ' sel' : '');
+  
+  card.innerHTML = `
+    <input type="radio" name="eng" value="${value}" ${disabled ? 'disabled' : ''} ${selected === value ? 'checked' : ''}>
+    <span class="devName">${name}</span>
+    <span class="devSub">${subtitle}</span>
+    <span class="badge ${badge}">${badge.toUpperCase()}</span>
+  `;
+  
+  const radio = card.querySelector('input');
+  radio.onchange = async () => {
+    localStorage.setItem('selectedEngine', value);
+    document.querySelectorAll('.dev').forEach(c => c.classList.remove('sel'));
+    card.classList.add('sel');
+    await window.api.selectEngine(value);
+    console.log('Engine switched to:', value);
+  };
+  
+  container.appendChild(card);
+}
+
 
 // Smart Upload functionality (NEW!)
 function initSmartUpload() {
@@ -18,10 +86,12 @@ function initSmartUpload() {
     return;
   }
   
-  // Prevent default click on zone itself
+  console.log('Smart upload initialized');
+  
+  // Click on zone to trigger file input
   uploadZone.addEventListener('click', (e) => {
-    // Only trigger if not clicking on button
     if (e.target === uploadZone || e.target.closest('.upload-icon, h2, p')) {
+      console.log('Upload zone clicked');
       smartFileInput.click();
     }
   });
@@ -39,63 +109,136 @@ function initSmartUpload() {
     uploadZone.classList.remove('drag-over');
   });
   
-  uploadZone.addEventListener('drop', (e) => {
+  // Enhanced drop with folder support
+  uploadZone.addEventListener('drop', async (e) => {
     e.preventDefault();
     e.stopPropagation();
     uploadZone.classList.remove('drag-over');
     
-    const files = Array.from(e.dataTransfer.files);
-    if (files.length > 0) {
-      handleSmartUpload(files);
+    const items = e.dataTransfer.items;
+    if (!items || items.length === 0) return;
+    
+    showLoading('Reading files and folders...');
+    const allFiles = [];
+    
+    const entries = Array.from(items)
+      .filter(item => item.kind === 'file')
+      .map(item => item.webkitGetAsEntry())
+      .filter(Boolean);
+    for (const entry of entries) {
+      await readEntryRecursive(entry, '', allFiles);
     }
+    
+    hideLoading();
+    
+    if (allFiles.length === 0) {
+      alert('No files found!');
+      return;
+    }
+    
+    console.log(`Found ${allFiles.length} files (including subfolders)`);
+    
+    // Detect file types
+    const detectedFiles = allFiles.map(fileData => {
+      const detection = detectFileType(fileData.file);
+      return {
+        file: fileData.file,
+        name: fileData.file.name,
+        size: fileData.file.size,
+        type: detection.type,
+        icon: detection.icon,
+        extension: fileData.file.name.split('.').pop().toLowerCase(),
+        category: detection.category,
+        path: fileData.path,
+        fullPath: fileData.fullPath
+      };
+    });
+    
+    handleSmartUpload(detectedFiles);
   });
   
-  // File input change
+  // File input change (folder support via webkitdirectory)
   smartFileInput.addEventListener('change', (e) => {
     const files = Array.from(e.target.files);
+    console.log('Files selected:', files.length);
     if (files.length > 0) {
-      handleSmartUpload(files);
+      const detectedFiles = files.map(file => {
+        const detection = detectFileType(file);
+        return {
+          file: file,
+          name: file.name,
+          size: file.size,
+          type: detection.type,
+          icon: detection.icon,
+          extension: file.name.split('.').pop().toLowerCase(),
+          category: detection.category,
+          path: file.webkitRelativePath || ''
+        };
+      });
+      handleSmartUpload(detectedFiles);
     }
   });
 }
 
+// Recursive folder reader
+async function readEntryRecursive(entry, relativePath, fileList) {
+  try {
+    if (entry.isFile) {
+      const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+      fileList.push({ file, path: relativePath, fullPath: relativePath + file.name });
+    } else if (entry.isDirectory) {
+      const reader = entry.createReader();
+      // readEntries returns at most 100 at a time
+      while (true) {
+        const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+        if (batch.length === 0) break;
+        for (const child of batch) {
+          await readEntryRecursive(child, relativePath + entry.name + '/', fileList);
+        }
+      }
+    }
+  } catch (err) {
+    console.error('Could not read', relativePath + entry.name, err);
+  }
+}
+
 // Auto-detect file types and suggest actions
-async function handleSmartUpload(files) {
-  if (files.length === 0) return;
+async function handleSmartUpload(detectedFiles) {
+  if (!detectedFiles || detectedFiles.length === 0) return;
   
-  console.log('handleSmartUpload called with', files.length, 'files');
-  showLoading('Analyzing files...');
+  showLoading(`Detecting ${detectedFiles.length} file types...`);
+  try {
+    await applyContentTypes(detectedFiles);
+  } finally {
+    hideLoading();
+  }
   
-  // Detect file types
-  const detectedFiles = files.map(file => {
-    const detection = detectFileType(file);
-    return {
-      file,
-      name: file.name,
-      size: file.size,
-      type: detection.type,
-      icon: detection.icon,
-      extension: file.name.split('.').pop().toLowerCase(),
-      category: detection.category
-    };
-  });
-  
-  console.log('Detected files:', detectedFiles);
-  hideLoading();
-  
-  // Show detection results
-  console.log('Calling displayDetectedFiles...');
+  // Show the file browser (renderer_smart.js)
   displayDetectedFiles(detectedFiles);
   
-  // Suggest actions based on what was detected
-  console.log('Calling suggestActions...');
-  suggestActions(detectedFiles);
-  
   // Hide upload zone, show detection panel
-  console.log('Switching views...');
   document.getElementById('uploadZone').style.display = 'none';
   document.getElementById('detectionPanel').style.display = 'block';
-  console.log('View switched successfully');
+}
+
+const TYPE_INFO = {
+  image: ['Image', '🖼️'], video: ['Video', '🎬'], audio: ['Audio', '🎵'],
+  document: ['Document', '📄'], archive: ['Archive', '📦'], executable: ['Executable', '⚙️']
+};
+
+// The file's own bytes win over its extension
+async function applyContentTypes(items) {
+  const found = await window.api.detectTypes(items.map(item => item.file.path));
+  items.forEach((item, i) => {
+    const category = found[i];
+    if (!category || category === item.category) return;
+    // docx, xlsx, apk, jar etc. are zip files inside: keep their own type
+    if (category === 'archive' && (item.category === 'document' || /^(apk|jar|epub)$/.test(item.extension))) return;
+    const mismatch = item.category !== 'unknown';
+    [item.type, item.icon] = TYPE_INFO[category];
+    item.category = category;
+    if (mismatch) item.type += ` (⚠ .${item.extension})`;
+  });
 }
 
 // Client-side file type detection
@@ -128,7 +271,7 @@ function detectFileType(file) {
   }
   
   // Text
-  if (['txt', 'log', 'csv', 'json', 'xml', 'yml', 'md', 'ini', 'cfg'].includes(ext)) {
+  if (['txt', 'log', 'csv', 'json', 'xml', 'yml', 'md', 'ini', 'cfg', 'js', 'ts', 'py', 'java', 'c', 'cpp', 'h', 'html', 'css'].includes(ext)) {
     return { type: 'Text', icon: '📝', category: 'text' };
   }
   
@@ -330,136 +473,23 @@ async function runBenchmark() {
 }
 
 
-// Check GPU status
+// Header GPU status, from the same detection as the device cards
 async function checkGPUStatus() {
+  const statusEl = document.getElementById('gpuText');
+  const dotEl = document.querySelector('.status-dot');
   try {
-    const result = await window.api.checkGPU();
-    const statusEl = document.getElementById('gpuText');
-    const dotEl = document.querySelector('.status-dot');
-    
-    if (result.available) {
-      statusEl.textContent = '✓ GPU Available';
-      dotEl.style.background = '#4ade80';
-    } else {
-      statusEl.textContent = '✗ GPU Not Available';
-      dotEl.style.background = '#ef4444';
-    }
+    const { gpus } = await window.api.getDevices();
+    const gpu = gpus.find(g => g.cuda) || gpus.find(g => g.kind === 'dgpu') || gpus[0];
+    statusEl.textContent = gpu ? `${gpu.name} detected` : 'No GPU found';
+    dotEl.style.background = gpu ? '#34d399' : '#f59e0b';
   } catch (err) {
     console.error('GPU check failed:', err);
+    statusEl.textContent = 'GPU check failed';
+    dotEl.style.background = '#ef4444';
   }
 }
 
-// Hash file
-async function hashFile() {
-  const fileInput = document.getElementById('fileInput');
-  const file = fileInput.files[0];
-  
-  if (!file) {
-    alert('Please select a file');
-    return;
-  }
 
-  const algorithm = document.getElementById('fileAlgo').value;
-  const rounds = parseInt(document.getElementById('fileRounds').value);
-
-  showLoading('Hashing file...');
-
-  try {
-    const result = await window.api.hashFile({
-      filePath: file.path,
-      algorithm,
-      rounds
-    });
-
-    hideLoading();
-    document.getElementById('fileResult').style.display = 'block';
-    document.getElementById('fileHash').textContent = result.hash;
-  } catch (err) {
-    hideLoading();
-    alert('Error: ' + err.error);
-  }
-}
-
-// Hash pixel
-async function hashPixel() {
-  const imageInput = document.getElementById('imageInput');
-  const file = imageInput.files[0];
-  
-  if (!file) {
-    alert('Please select an image');
-    return;
-  }
-
-  const algorithm = document.getElementById('pixelAlgo').value;
-
-  showLoading('Hashing image pixels...');
-
-  try {
-    const result = await window.api.pixelHash({
-      imagePath: file.path,
-      algorithm
-    });
-
-    hideLoading();
-    document.getElementById('pixelResult').style.display = 'block';
-    document.getElementById('pixelHash').textContent = result.hash;
-  } catch (err) {
-    hideLoading();
-    alert('Error: ' + err.error);
-  }
-}
-
-// Hash video frames
-async function hashFrame() {
-  const videoInput = document.getElementById('videoInput');
-  const file = videoInput.files[0];
-  
-  if (!file) {
-    alert('Please select a video');
-    return;
-  }
-
-  const algorithm = document.getElementById('frameAlgo').value;
-
-  showLoading('Extracting and hashing video frames...');
-
-  try {
-    const result = await window.api.frameHash({
-      videoPath: file.path,
-      algorithm
-    });
-
-    hideLoading();
-    const frameHashesEl = document.getElementById('frameHashes');
-    frameHashesEl.innerHTML = result.hashes.map((hash, idx) => 
-      `<div class="hash-output">Frame ${idx + 1}: ${hash}</div>`
-    ).join('');
-    document.getElementById('frameResult').style.display = 'block';
-  } catch (err) {
-    hideLoading();
-    alert('Error: ' + err.error);
-  }
-}
-
-// Run benchmark
-async function runBenchmark() {
-  const algorithm = document.getElementById('benchAlgo').value;
-
-  showLoading('Running benchmark...');
-
-  try {
-    const result = await window.api.benchmark({
-      algorithm
-    });
-
-    hideLoading();
-    document.getElementById('benchResult').style.display = 'block';
-    document.getElementById('benchOutput').textContent = result.results;
-  } catch (err) {
-    hideLoading();
-    alert('Error: ' + err.error);
-  }
-}
 
 // Utility functions
 function showLoading(message) {

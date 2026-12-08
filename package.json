@@ -33,7 +33,10 @@
     "files": [
       "src/**/*",
       "assets/**/*",
-      "GpuHasher.exe"
+      "native/gpu_hash.exe"
+    ],
+    "asarUnpack": [
+      "native/gpu_hash.exe"
     ]
   }
 }

@@ -1,6 +1,9 @@
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog } = require('electron');
+const fs = require('fs');
 const path = require('path');
 const backend = require('./backend');
+const { createJob, gpuBackendReady } = require('./hash_engine');
+const { detectTypes } = require('./detect');
 
 let mainWindow;
 
@@ -22,8 +25,10 @@ function createWindow() {
 
   mainWindow.loadFile(path.join(__dirname, 'index.html'));
   
-  // Always open DevTools for debugging
-  mainWindow.webContents.openDevTools();
+  // DevTools only with `npm run dev`
+  if (process.argv.includes('--dev')) {
+    mainWindow.webContents.openDevTools();
+  }
   
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -71,29 +76,10 @@ ipcMain.handle('hash-file', async (event, { filePath, algorithm, rounds }) => {
   }
 });
 
-// Pixel hash
-ipcMain.handle('pixel-hash', async (event, { imagePath, algorithm }) => {
+// Hash decoded pixel data sent by the renderer (see media_hash.js)
+ipcMain.handle('hash-bytes', async (event, { data, algorithm }) => {
   try {
-    // For now, just hash the file content (we'll add image pixel extraction later)
-    const hash = backend.hashFile(imagePath, algorithm, 1);
-    return { success: true, hash };
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
-});
-
-// Frame hash
-ipcMain.handle('frame-hash', async (event, { videoPath, algorithm }) => {
-  try {
-    // Placeholder - return dummy frame hashes
-    const hashes = [
-      'frame0_' + backend.computeHash(Buffer.from('frame0'), algorithm),
-      'frame1_' + backend.computeHash(Buffer.from('frame1'), algorithm),
-      'frame2_' + backend.computeHash(Buffer.from('frame2'), algorithm),
-      'frame3_' + backend.computeHash(Buffer.from('frame3'), algorithm),
-      'frame4_' + backend.computeHash(Buffer.from('frame4'), algorithm)
-    ];
-    return { success: true, hashes };
+    return { success: true, hash: backend.computeHash(data, algorithm) };
   } catch (err) {
     return { success: false, error: err.message };
   }
@@ -109,15 +95,56 @@ ipcMain.handle('benchmark', async (event, { algorithm }) => {
   }
 });
 
-// Check GPU availability
-ipcMain.handle('check-gpu', async () => {
+// Get devices (CPU + GPUs)
+ipcMain.handle('get-devices', async () => {
   try {
-    const result = backend.checkGPU();
-    return { 
-      available: result.available,
-      info: result.info
-    };
+    return { ...await backend.getDevices(), gpuBackend: gpuBackendReady() };
   } catch (err) {
-    return { available: false, info: 'GPU check failed' };
+    console.error('Get devices failed:', err);
+    return { cpu: { name: 'Unknown CPU', cores: 1, threads: 1 }, gpus: [] };
+  }
+});
+
+// Select engine
+ipcMain.handle('select-engine', async (event, engine) => {
+  try {
+    return backend.selectEngine(engine);
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
+
+// File hashing job: results are streamed back while it runs
+let currentJob = null;
+
+ipcMain.handle('hash-job', async (event, request) => {
+  if (currentJob) return { success: false, error: 'A hashing job is already running' };
+  currentJob = createJob(request, progress => {
+    if (!event.sender.isDestroyed()) event.sender.send('hash-progress', progress);
+  });
+  try {
+    return { success: true, ...await currentJob.run() };
+  } catch (err) {
+    return { success: false, error: err.message };
+  } finally {
+    currentJob = null;
+  }
+});
+
+ipcMain.handle('hash-cancel', () => currentJob?.cancel());
+
+ipcMain.handle('detect-types', (event, paths) => detectTypes(paths));
+
+ipcMain.handle('save-csv', async (event, text) => {
+  const { filePath } = await dialog.showSaveDialog(mainWindow, {
+    defaultPath: 'hashes.csv',
+    filters: [{ name: 'CSV', extensions: ['csv'] }]
+  });
+  if (!filePath) return { success: false };
+  try {
+    await fs.promises.writeFile(filePath, '\ufeff' + text, 'utf8');
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err.message };
   }
 });

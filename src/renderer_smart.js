@@ -1,38 +1,174 @@
 // Smart Upload Module - Auto-detect and suggest 25+ actions
 
-// Display detected files with detailed info
-function displayDetectedFiles(detectedFiles) {
-  const container = document.getElementById('detectedFiles');
-  container.innerHTML = '';
-  
-  detectedFiles.forEach(item => {
-    const fileItem = document.createElement('div');
-    fileItem.className = 'detected-file-item';
-    
-    const sizeKB = (item.size / 1024).toFixed(2);
-    const sizeMB = (item.size / 1024 / 1024).toFixed(2);
-    const sizeDisplay = item.size > 1024 * 1024 ? `${sizeMB} MB` : `${sizeKB} KB`;
-    
-    fileItem.innerHTML = `
-      <div class="file-type-icon">${item.icon}</div>
-      <div class="file-details">
-        <div class="file-name">${item.name}</div>
-        <div class="file-meta">
-          <span>📏 ${sizeDisplay}</span>
-          <span>📎 .${item.extension}</span>
-        </div>
-        <span class="file-type-badge type-${item.category}">${item.type}</span>
-      </div>
-    `;
-    
-    container.appendChild(fileItem);
-  });
+// File browser state
+let allItems = [];
+let selected = new Set(); // indexes into allItems
+let rootFolder = null;
+let currentFolder = null;
+let rowLimit = 500;
+
+const escapeHTML = value => String(value).replace(/[&<>"']/g,
+  c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function formatSize(bytes) {
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  return `${(bytes / 1024).toFixed(1)} KB`;
 }
 
+// Turn the flat file list into a folder tree
+function buildTree(items) {
+  const makeFolder = (name, parent) => ({ name, parent, folders: new Map(), files: [], ids: [], size: 0 });
+  const root = makeFolder('All files', null);
+
+  items.forEach((item, id) => {
+    const parts = (item.fullPath || item.path || item.name).split('/').filter(Boolean);
+    let folder = root;
+    folder.ids.push(id);
+    folder.size += item.size;
+
+    parts.slice(0, -1).forEach(part => {
+      if (!folder.folders.has(part)) folder.folders.set(part, makeFolder(part, folder));
+      folder = folder.folders.get(part);
+      folder.ids.push(id);
+      folder.size += item.size;
+    });
+    folder.files.push(id);
+  });
+
+  return root;
+}
+
+// Entry point after an upload
+function displayDetectedFiles(detectedFiles) {
+  allItems = detectedFiles;
+  selected = new Set();
+  rootFolder = buildTree(detectedFiles);
+
+  // A single uploaded folder opens straight away
+  currentFolder = rootFolder.folders.size === 1 && rootFolder.files.length === 0
+    ? [...rootFolder.folders.values()][0]
+    : rootFolder;
+
+  document.getElementById('resultsPanel').style.display = 'none';
+  renderBrowser();
+  suggestActions();
+}
+
+function renderBrowser() {
+  const crumbs = document.getElementById('breadcrumbs');
+  crumbs.innerHTML = '';
+  const trail = [];
+  for (let f = currentFolder; f; f = f.parent) trail.unshift(f);
+  trail.forEach((folder, i) => {
+    if (i > 0) crumbs.append(' / ');
+    const link = document.createElement('button');
+    link.className = 'crumb';
+    link.textContent = folder.name;
+    link.onclick = () => openFolder(folder);
+    crumbs.appendChild(link);
+  });
+
+  const list = document.getElementById('detectedFiles');
+  list.innerHTML = '';
+
+  const byName = (a, b) => a.localeCompare(b, undefined, { numeric: true });
+
+  const folders = [...currentFolder.folders.values()].sort((a, b) => byName(a.name, b.name));
+  folders.slice(0, rowLimit)
+    .forEach(folder => {
+      const count = folder.ids.length;
+      const row = makeRow('📁', folder.name,
+        `${count} file${count === 1 ? '' : 's'} • ${formatSize(folder.size)}`, folder.ids);
+      const open = document.createElement('button');
+      open.className = 'open-btn';
+      open.textContent = 'Open ›';
+      open.onclick = e => { e.preventDefault(); openFolder(folder); };
+      row.appendChild(open);
+      list.appendChild(row);
+    });
+
+  currentFolder.files
+    .slice()
+    .sort((a, b) => byName(allItems[a].name, allItems[b].name))
+    .slice(0, Math.max(0, rowLimit - folders.length))
+    .forEach(id => {
+      const item = allItems[id];
+      const row = makeRow(item.icon, item.name, `${item.type} • ${formatSize(item.size)}`, [id]);
+      list.appendChild(row);
+    });
+
+  const hidden = folders.length + currentFolder.files.length - rowLimit;
+  if (hidden > 0) {
+    const more = document.createElement('button');
+    more.className = 'btn btn-secondary show-more';
+    more.textContent = `Show more (${hidden} hidden)`;
+    more.onclick = () => { rowLimit += 500; renderBrowser(); };
+    list.appendChild(more);
+  }
+
+  updateSelection();
+}
+
+// One card with a checkbox; `ids` are the files that checkbox controls
+function makeRow(icon, name, meta, ids) {
+  const row = document.createElement('label');
+  row.className = 'item';
+  row.title = name;
+  row.innerHTML = `
+    <input type="checkbox">
+    <span class="item-icon">${icon}</span>
+    <span class="item-text">
+      <span class="item-name">${escapeHTML(name)}</span>
+      <span class="item-meta">${escapeHTML(meta)}</span>
+    </span>
+  `;
+  const box = row.querySelector('input');
+  box.ids = ids;
+  box.onchange = () => setSelected(ids, box.checked);
+  return row;
+}
+
+function openFolder(folder) {
+  currentFolder = folder;
+  rowLimit = 500;
+  renderBrowser();
+}
+
+function setSelected(ids, checked) {
+  ids.forEach(id => checked ? selected.add(id) : selected.delete(id));
+  updateSelection();
+  suggestActions();
+}
+
+// Sync checkboxes and counters with the selection
+function updateSelection() {
+  document.querySelectorAll('#detectedFiles input[type="checkbox"]').forEach(box => {
+    const count = box.ids.filter(id => selected.has(id)).length;
+    box.checked = count === box.ids.length;
+    box.indeterminate = count > 0 && count < box.ids.length;
+    box.closest('.item').classList.toggle('selected', count > 0);
+  });
+
+  const size = [...selected].reduce((sum, id) => sum + allItems[id].size, 0);
+  document.getElementById('selectionInfo').textContent =
+    `${selected.size} of ${allItems.length} files selected` + (selected.size ? ` • ${formatSize(size)}` : '');
+}
+
+// "Select all" and "Clear" act on the folder being viewed
+function selectAllHere() { setSelected(currentFolder.ids, true); }
+function clearSelection() { setSelected([...selected], false); }
+
 // Get ALL available features based on file categories (25+ features)
-function suggestActions(detectedFiles) {
+function suggestActions() {
   const container = document.getElementById('suggestedActions');
-  container.innerHTML = '<h3>💡 Available Operations (Choose what to do):</h3>';
+  const detectedFiles = [...selected].sort((a, b) => a - b).map(id => allItems[id]);
+
+  if (detectedFiles.length === 0) {
+    container.innerHTML = '<p class="empty-hint">☑️ Hash karne ke liye upar files ya folders select karo</p>';
+    return;
+  }
+  container.innerHTML = `<h3>Selected ${detectedFiles.length} file(s) par kya karna hai?</h3>`;
   
   const categories = {
     image: detectedFiles.filter(f => f.category === 'image').length,
@@ -66,7 +202,6 @@ function suggestActions(detectedFiles) {
       { id: 'hash-hmac', name: 'HMAC with Salt', desc: 'Keyed hash authentication' },
       { id: 'hash-merkle', name: 'Merkle Tree', desc: 'Generate merkle tree for files' }
     ]
-  });
   });
   
   // === IMAGE SPECIFIC ===
@@ -134,29 +269,33 @@ function suggestActions(detectedFiles) {
   sections.push({
     title: '📊 Export & Reports',
     features: [
-      { id: 'export-csv', name: 'Export CSV', desc: 'Spreadsheet format' },
       { id: 'export-json', name: 'Export JSON', desc: 'Data format' },
       { id: 'export-report', name: 'Generate Report', desc: 'Full PDF/HTML report' },
       { id: 'chain-audit', name: 'Audit Chain', desc: 'Blockchain-style verify' }
     ]
   });
   
+  // Only these are implemented; the rest show as "Soon"
+  const ready = new Set(['hash-md5', 'hash-sha1', 'hash-sha256', 'hash-sha3', 'hash-all-algos',
+    'hash-rounds-100', 'hash-rounds-1000', 'pixel-hash', 'frame-hash-5']);
+
   // Render sections
   sections.forEach(section => {
     const sectionDiv = document.createElement('div');
     sectionDiv.className = 'feature-section';
-    sectionDiv.innerHTML = `<h4 style="color: #667eea; margin: 20px 0 10px 0;">${section.title}</h4>`;
+    sectionDiv.innerHTML = `<h4>${section.title}</h4>`;
     
     const grid = document.createElement('div');
     grid.className = 'feature-grid';
     
     section.features.forEach(feature => {
-      const card = document.createElement('div');
+      const card = document.createElement('button');
       card.className = 'feature-card';
+      card.disabled = !ready.has(feature.id);
       card.onclick = () => executeAction(feature.id, detectedFiles);
       card.innerHTML = `
-        <div class="feature-name">${feature.name}</div>
-        <div class="feature-desc">${feature.desc}</div>
+        <span class="feature-name">${feature.name}${card.disabled ? '<em>Soon</em>' : ''}</span>
+        <span class="feature-desc">${feature.desc}</span>
       `;
       grid.appendChild(card);
     });
@@ -164,27 +303,14 @@ function suggestActions(detectedFiles) {
     sectionDiv.appendChild(grid);
     container.appendChild(sectionDiv);
   });
-  
-  // Reset button
-  const resetBtn = document.createElement('button');
-  resetBtn.className = 'btn btn-secondary';
-  resetBtn.style.marginTop = '20px';
-  resetBtn.textContent = '↩️ Upload Different Files';
-  resetBtn.onclick = resetUpload;
-  container.appendChild(resetBtn);
-  
-  window.uploadedFiles = detectedFiles;
 }
-
-
-
 
 // Execute actions
 async function executeAction(actionId, files) {
-  const uploadedFiles = files || window.uploadedFiles;
-  if (!uploadedFiles) return;
+  const uploadedFiles = files;
+  if (!uploadedFiles || uploadedFiles.length === 0) return;
   
-  showLoading(`Executing: ${actionId}...`);
+  if (actionId === 'pixel-hash' || actionId === 'frame-hash-5') showJob('Starting...');
   
   try {
     switch(actionId) {
@@ -215,212 +341,190 @@ async function executeAction(actionId, files) {
       case 'frame-hash-5':
         await frameHashVideos(uploadedFiles.filter(f => f.category === 'video'));
         break;
-      case 'export-csv':
-        await exportToCSV(uploadedFiles);
-        break;
       default:
         alert('Feature coming soon: ' + actionId);
         hideLoading();
     }
   } catch (err) {
-    hideLoading();
+    endJob();
     alert('Error: ' + err.message);
   }
 }
 
-// Hash all files
-async function hashAllFiles(files, algorithm, rounds) {
-  const results = [];
-  for (let i = 0; i < files.length; i++) {
-    try {
-      const result = await window.api.hashFile({
-        filePath: files[i].file.path,
-        algorithm,
-        rounds
-      });
-      results.push({ name: files[i].name, hash: result.hash, algorithm: algorithm.toUpperCase(), success: true });
-      document.getElementById('loadingText').textContent = `Hashing... ${i + 1}/${files.length}`;
-    } catch (err) {
-      results.push({ name: files[i].name, error: err.error || 'Error', success: false });
-    }
-  }
-  hideLoading();
-  displayHashResults(results);
+let cancelled = false;
+
+function setProgress(fraction, text) {
+  document.getElementById('loadingText').textContent = text;
+  document.getElementById('progressBar').style.width = `${Math.min(100, fraction * 100)}%`;
 }
 
-// All algorithms
-async function hashAllAlgorithms(files) {
-  const results = [];
-  const algorithms = ['md5', 'sha1', 'sha256', 'sha3'];
-  
-  for (let i = 0; i < files.length; i++) {
-    const fileResults = { name: files[i].name, hashes: {} };
-    for (const algo of algorithms) {
-      try {
-        const result = await window.api.hashFile({
-          filePath: files[i].file.path,
-          algorithm: algo,
-          rounds: 1
-        });
-        fileResults.hashes[algo.toUpperCase()] = result.hash;
-      } catch (err) {
-        fileResults.hashes[algo.toUpperCase()] = 'ERROR';
-      }
-    }
-    results.push(fileResults);
-    document.getElementById('loadingText').textContent = `Processing... ${i + 1}/${files.length}`;
-  }
-  hideLoading();
-  displayMultiAlgoResults(results);
+// Progress bar and Cancel button are only for long jobs
+function showJob(text) {
+  cancelled = false;
+  showLoading(text);
+  setProgress(0, text);
+  document.getElementById('jobControls').style.display = 'flex';
 }
+
+function endJob() {
+  document.getElementById('jobControls').style.display = 'none';
+  hideLoading();
+}
+
+function cancelHashing() {
+  cancelled = true;
+  window.api.cancelJob();
+}
+
+const itemName = item => item.fullPath || item.path || item.name;
+
+async function runHashJob(files, algorithms, rounds) {
+  const collected = new Array(files.length);
+  const started = Date.now();
+  const engine = localStorage.getItem('selectedEngine') || 'auto';
+  showJob('Starting...');
+
+  window.api.onHashProgress(p => {
+    p.results.forEach(r => collected[r.index] = r);
+    const fraction = p.totalBytes ? p.doneBytes / p.totalBytes : p.done / p.total;
+    const speed = p.doneBytes / Math.max(1, (Date.now() - started) / 1000);
+    setProgress(fraction, `Hashing ${p.done}/${p.total} files • ${formatSize(p.doneBytes)} of ${formatSize(p.totalBytes)} • ${formatSize(speed)}/s`);
+  });
+
+  const outcome = await window.api.hashJob({
+    files: files.map(item => ({ path: item.file.path, size: item.size })),
+    algorithms, rounds, engine
+  });
+  // let the last progress message arrive
+  await new Promise(resolve => setTimeout(resolve, 50));
+  endJob();
+  if (!outcome.success) return alert('Error: ' + outcome.error);
+
+  const rows = [];
+  collected.forEach(r => {
+    if (!r) return; // not reached before Cancel
+    rows.push({
+      name: itemName(files[r.index]),
+      lines: r.error ? [] : algorithms.map(a => [a.toUpperCase(), r.hashes[a]]),
+      error: r.error
+    });
+  });
+
+  const onGPU = collected.filter(r => r?.engine === 'GPU').length;
+  const onCPU = rows.length - onGPU;
+  const notes = [`${rows.length} of ${files.length} files in ${((Date.now() - started) / 1000).toFixed(1)}s`,
+    [onGPU && `${onGPU} on GPU`, onCPU && `${onCPU} on CPU`].filter(Boolean).join(', '),
+    engine.startsWith('cuda') && onCPU ? 'files over 4 MB always use the CPU' : '',
+    outcome.cancelled ? 'cancelled' : '', outcome.warning];
+  showResults(outcome.cancelled ? 'Cancelled' : 'Hash Results', rows, notes.filter(Boolean).join(' • '));
+}
+
+const hashAllFiles = (files, algorithm, rounds) => runHashJob(files, [algorithm], rounds);
+const hashAllAlgorithms = files => runHashJob(files, ['md5', 'sha1', 'sha256', 'sha3'], 1);
 
 // Pixel hash images
 async function pixelHashImages(images) {
-  const results = [];
-  for (let i = 0; i < images.length; i++) {
+  const rows = [];
+  for (let i = 0; i < images.length && !cancelled; i++) {
+    const name = itemName(images[i]);
+    setProgress(i / images.length, `Decoding images... ${i + 1}/${images.length}`);
     try {
-      const result = await window.api.pixelHash({
-        imagePath: images[i].file.path,
-        algorithm: 'sha256'
-      });
-      results.push({ name: images[i].name, hash: result.hash, success: true });
+      const { hash, width, height } = await computePixelHash(images[i].file, 'sha256');
+      rows.push({ name: `${name} (${width}×${height})`, lines: [['SHA256', hash]] });
     } catch (err) {
-      results.push({ name: images[i].name, error: err.error, success: false });
+      rows.push({ name, lines: [], error: err.message });
     }
   }
-  hideLoading();
-  displayHashResults(results);
+  endJob();
+  showResults('Pixel Hashes', rows, `${rows.length} of ${images.length} images`);
 }
 
 // Frame hash videos
 async function frameHashVideos(videos) {
-  const results = [];
-  for (let i = 0; i < videos.length; i++) {
+  const rows = [];
+  for (let i = 0; i < videos.length && !cancelled; i++) {
+    const name = itemName(videos[i]);
+    setProgress(i / videos.length, `Reading video frames... ${i + 1}/${videos.length}`);
     try {
-      const result = await window.api.frameHash({
-        videoPath: videos[i].file.path,
-        algorithm: 'sha256'
-      });
-      results.push({ name: videos[i].name, frames: result.hashes, success: true });
+      const frames = await computeFrameHashes(videos[i].file, 'sha256');
+      rows.push({ name, lines: frames.map(f => [`@ ${f.time.toFixed(1)}s`, f.hash]) });
     } catch (err) {
-      results.push({ name: videos[i].name, error: err.error, success: false });
+      rows.push({ name, lines: [], error: err.message });
     }
   }
-  hideLoading();
-  displayFrameResults(results);
+  endJob();
+  showResults('Video Frame Hashes', rows, `${rows.length} of ${videos.length} videos`);
 }
 
-// Export to CSV
-async function exportToCSV(files) {
-  hideLoading();
-  alert('CSV Export feature coming soon!');
+// Results panel sits below the actions, so the selection stays as it is
+function hashLine(label, hash) {
+  return `
+    <div class="hash-line">
+      <span class="hash-label">${escapeHTML(label)}</span>
+      <code>${escapeHTML(hash)}</code>
+      <button class="copy-btn" data-hash="${escapeHTML(hash)}">Copy</button>
+    </div>`;
 }
 
-
-
-// Display hash results
-function displayHashResults(results) {
-  const container = document.getElementById('detectedFiles');
-  container.innerHTML = '<h3 style="color: #4ade80;">✅ Hash Results:</h3>';
-  
-  results.forEach(r => {
-    const item = document.createElement('div');
-    item.className = 'detected-file-item';
-    
-    if (r.success) {
-      item.innerHTML = `
-        <div class="file-type-icon">✅</div>
-        <div class="file-details">
-          <div class="file-name">${r.name}</div>
-          ${r.algorithm ? `<div style="color: #667eea; margin: 5px 0;">${r.algorithm}</div>` : ''}
-          <div class="hash-output" style="margin-top: 10px; word-break: break-all;">${r.hash}</div>
-          <button class="btn btn-secondary btn-sm" style="margin-top: 10px;" 
-                  onclick="navigator.clipboard.writeText('${r.hash}').then(() => alert('Copied!'))">
-            📋 Copy Hash
-          </button>
-        </div>
-      `;
-    } else {
-      item.innerHTML = `
-        <div class="file-type-icon">❌</div>
-        <div class="file-details">
-          <div class="file-name">${r.name}</div>
-          <div style="color: #ef4444;">Error: ${r.error}</div>
-        </div>
-      `;
-    }
-    container.appendChild(item);
+function addResult(list, row) {
+  const item = document.createElement('div');
+  item.className = 'result-item';
+  item.innerHTML = `<div class="result-name">${escapeHTML(row.name)}</div>` + (row.error
+    ? `<div class="result-error">❌ ${escapeHTML(row.error)}</div>`
+    : row.lines.map(([label, hash]) => hashLine(label, hash)).join(''));
+  item.querySelectorAll('.copy-btn').forEach(button => {
+    button.onclick = async () => {
+      await navigator.clipboard.writeText(button.dataset.hash);
+      button.textContent = 'Copied ✓';
+      setTimeout(() => button.textContent = 'Copy', 1200);
+    };
   });
+  list.appendChild(item);
 }
 
-// Display multi-algo results
-function displayMultiAlgoResults(results) {
-  const container = document.getElementById('detectedFiles');
-  container.innerHTML = '<h3 style="color: #4ade80;">✅ Multi-Algorithm Results:</h3>';
-  
-  results.forEach(r => {
-    const item = document.createElement('div');
-    item.className = 'detected-file-item';
-    item.style.marginBottom = '20px';
-    
-    let hashesHTML = '';
-    for (const [algo, hash] of Object.entries(r.hashes)) {
-      hashesHTML += `
-        <div style="margin: 10px 0; padding: 10px; background: rgba(102, 126, 234, 0.1); border-radius: 5px;">
-          <div style="color: #667eea; font-weight: bold;">${algo}</div>
-          <div style="word-break: break-all; margin: 5px 0;">${hash}</div>
-          <button class="btn btn-secondary btn-sm" onclick="navigator.clipboard.writeText('${hash}').then(() => alert('Copied!'))">
-            📋 Copy
-          </button>
-        </div>
-      `;
-    }
-    
-    item.innerHTML = `
-      <div class="file-type-icon">🔐</div>
-      <div class="file-details">
-        <div class="file-name">${r.name}</div>
-        ${hashesHTML}
-      </div>
-    `;
-    container.appendChild(item);
-  });
+function toCSV(rows) {
+  const cell = value => {
+    let text = String(value);
+    if (/^[=+\-@]/.test(text)) text = "'" + text; // spreadsheets would run it as a formula
+    return `"${text.replace(/"/g, '""')}"`;
+  };
+  const lines = ['file,type,hash,error'];
+  rows.forEach(row => (row.error ? [['', '']] : row.lines).forEach(([label, hash]) =>
+    lines.push([row.name, label, hash, row.error || ''].map(cell).join(','))));
+  return lines.join('\r\n');
 }
 
-// Display frame results
-function displayFrameResults(results) {
-  const container = document.getElementById('detectedFiles');
-  container.innerHTML = '<h3 style="color: #4ade80;">✅ Video Frame Hashes:</h3>';
-  
-  results.forEach(r => {
-    const item = document.createElement('div');
-    item.className = 'detected-file-item';
-    
-    if (r.success) {
-      let framesHTML = r.frames.map((hash, idx) => `
-        <div style="margin: 5px 0;">
-          <strong>Frame ${idx + 1}:</strong> ${hash}
-        </div>
-      `).join('');
-      
-      item.innerHTML = `
-        <div class="file-type-icon">🎬</div>
-        <div class="file-details">
-          <div class="file-name">${r.name}</div>
-          <div style="margin-top: 10px;">${framesHTML}</div>
-        </div>
-      `;
-    } else {
-      item.innerHTML = `
-        <div class="file-type-icon">❌</div>
-        <div class="file-details">
-          <div class="file-name">${r.name}</div>
-          <div style="color: #ef4444;">Error: ${r.error}</div>
-        </div>
-      `;
-    }
-    container.appendChild(item);
-  });
+// Shows 200 results at a time; Save CSV always has all of them
+function showResults(title, rows, note) {
+  const panel = document.getElementById('resultsPanel');
+  panel.style.display = 'block';
+  panel.innerHTML = `
+    <div class="toolbar">
+      <h3>✅ ${escapeHTML(title)}</h3>
+      <button class="btn btn-secondary btn-sm">Save CSV</button>
+    </div>
+    <p class="note">${escapeHTML(note)}</p>
+    <div></div>
+    <button class="btn btn-secondary show-more"></button>`;
+  const [save, more] = panel.querySelectorAll('.btn');
+  const list = more.previousElementSibling;
+  let shown = 0;
+
+  const showMore = () => {
+    rows.slice(shown, shown + 200).forEach(row => addResult(list, row));
+    shown = Math.min(rows.length, shown + 200);
+    more.style.display = shown < rows.length ? 'block' : 'none';
+    more.textContent = `Show more (${rows.length - shown} hidden)`;
+  };
+  more.onclick = showMore;
+  save.onclick = async () => {
+    const saved = await window.api.saveCSV(toCSV(rows));
+    if (saved.success) save.textContent = 'Saved ✓';
+    else if (saved.error) alert('Error: ' + saved.error);
+  };
+
+  showMore();
+  setTimeout(() => panel.scrollIntoView({ behavior: 'smooth' }), 0);
 }
 
 // Reset
@@ -428,5 +532,6 @@ function resetUpload() {
   document.getElementById('uploadZone').style.display = 'block';
   document.getElementById('detectionPanel').style.display = 'none';
   document.getElementById('smartFileInput').value = '';
-  window.uploadedFiles = null;
+  allItems = [];
+  selected = new Set();
 }

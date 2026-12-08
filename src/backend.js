@@ -1,17 +1,89 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
+const { createHasher } = require('./hashers');
+const { execFile } = require('child_process');
+
+let selectedEngine = 'auto'; // Global engine selection
+
+// Run a system tool; returns '' if it is missing or fails
+function run(command, args) {
+  return new Promise(resolve => {
+    execFile(command, args, { encoding: 'utf8', timeout: 15000, windowsHide: true },
+      (err, stdout) => resolve(err ? '' : stdout.trim()));
+  });
+}
+
+// List GPUs. `wmic` no longer exists on new Windows 11 builds, so ask CIM,
+// and use nvidia-smi for NVIDIA VRAM (CIM caps AdapterRAM at 4 GB).
+async function detectGPUs() {
+  const [cimOut, smiOut] = await Promise.all([
+    process.platform === 'win32'
+      ? run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+          'Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM | ConvertTo-Json -Compress'])
+      : '',
+    run('nvidia-smi', ['--query-gpu=name,memory.total', '--format=csv,noheader,nounits'])
+  ]);
+
+  let adapters = [];
+  try {
+    adapters = cimOut ? [].concat(JSON.parse(cimOut)) : [];
+  } catch (err) {
+    console.log('GPU list parse failed:', err.message);
+  }
+
+  const nvidia = smiOut.split('\n').filter(Boolean).map(line => {
+    const [name, mb] = line.split(',').map(part => part.trim());
+    return { name, vram_mb: Number(mb) || 0 };
+  });
+
+  // nvidia-smi can see a card that CIM did not report
+  nvidia.forEach(card => {
+    if (!adapters.some(a => a.Name === card.name)) adapters.push({ Name: card.name });
+  });
+
+  return adapters.filter(a => a.Name).map((adapter, id) => {
+    const name = adapter.Name.trim();
+    const smi = nvidia.find(card => card.name === name);
+    const cuda = Boolean(smi) || /nvidia|geforce|quadro/i.test(name);
+    const integrated = /intel.*(uhd|iris|hd graphics)|radeon\(tm\) graphics/i.test(name);
+    return {
+      id,
+      name,
+      kind: integrated ? 'igpu' : (cuda || /radeon|\barc\b/i.test(name) ? 'dgpu' : 'gpu'),
+      vram_mb: smi ? smi.vram_mb : Math.round((adapter.AdapterRAM || 0) / 1048576),
+      cuda
+    };
+  });
+}
+
+let gpuCache = null; // detection takes a second or two, so do it once
+
+// Get system devices (CPU + GPU info)
+async function getDevices() {
+  const cpus = os.cpus();
+  gpuCache = gpuCache || detectGPUs();
+
+  return {
+    cpu: {
+      name: cpus[0].model.replace(/\s+/g, ' ').trim(),
+      threads: cpus.length // os.cpus() lists logical processors
+    },
+    gpus: await gpuCache
+  };
+}
+
+// Set engine selection
+function selectEngine(engine) {
+  selectedEngine = engine;
+  console.log('Engine selected:', engine);
+  return { success: true, engine };
+}
 
 // Hash algorithms
 function computeHash(data, algorithm) {
-  const normalizedAlgo = {
-    'md5': 'md5',
-    'sha1': 'sha1',
-    'sha256': 'sha256',
-    'sha3': 'sha3-256'
-  }[algorithm] || 'sha256';
-  
-  return crypto.createHash(normalizedAlgo).update(data).digest('hex');
+  return createHasher(algorithm).update(data).digest();
 }
 
 // Hash text with rounds
@@ -54,15 +126,6 @@ function hashWithHmac(text, algorithm, salt) {
   return crypto.createHmac(normalizedAlgo, salt).update(text).digest('hex');
 }
 
-// Check GPU (placeholder - will add native addon later)
-function checkGPU() {
-  return {
-    available: false,
-    info: 'GPU Not Available (CPU Mode)',
-    message: 'CPU hashing active. GPU support coming soon.'
-  };
-}
-
 // Benchmark
 function runBenchmark(algorithm) {
   const testData = Buffer.alloc(10 * 1024 * 1024); // 10MB
@@ -87,7 +150,8 @@ module.exports = {
   hashText,
   hashFile,
   hashWithHmac,
-  checkGPU,
   runBenchmark,
-  computeHash
+  computeHash,
+  getDevices,
+  selectEngine
 };

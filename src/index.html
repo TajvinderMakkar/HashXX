@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src blob:;">
   <title>GPU Hasher Ultra</title>
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -10,39 +11,60 @@
   <div class="app-container">
     <!-- Header -->
     <header class="app-header">
-      <div class="header-content">
-        <h1>🚀 GPU Hasher Ultra</h1>
-        <p class="subtitle">100% Offline • GPU Accelerated • Privacy First</p>
-        <div class="gpu-status" id="gpuStatus">
-          <span class="status-dot"></span>
-          <span id="gpuText">Checking GPU...</span>
+      <div class="brand">
+        <div class="logo">#</div>
+        <div>
+          <h1>GPU Hasher Ultra</h1>
+          <p class="subtitle">100% Offline • Privacy First</p>
         </div>
+      </div>
+      <div class="gpu-status" id="gpuStatus">
+        <span class="status-dot"></span>
+        <span id="gpuText">Checking GPU...</span>
       </div>
     </header>
 
     <!-- Main Content -->
     <main class="main-content">
       
+      <!-- Device Selection Panel -->
+      <div class="panel" id="devicePanel">
+        <h2 class="panel-title">Processing Engine</h2>
+        <div id="deviceCards" class="device-grid"></div>
+        <p class="note">GPU 4 MB tak ki files hash karta hai (bahut saari chhoti files / zyada rounds me fayda). Badi files, Pixel aur Frame hash me CPU lagta hai.</p>
+      </div>
+
       <!-- Smart Upload Zone (New!) -->
       <div class="smart-upload-zone" id="uploadZone">
         <div class="upload-icon">📁</div>
-        <h2>Drop Files Here or Click to Upload</h2>
+        <h2>Drop Files/Folders Here or Click to Upload</h2>
         <p>Automatic detection: Images, Videos, Documents, Archives...</p>
-        <input type="file" id="smartFileInput" multiple hidden>
-        <button class="btn btn-primary" onclick="document.getElementById('smartFileInput').click()">
-          Browse Files
-        </button>
+        <input type="file" id="smartFileInput" multiple webkitdirectory directory hidden>
+        <div class="upload-buttons">
+          <button class="btn btn-primary" onclick="document.getElementById('smartFileInput').removeAttribute('webkitdirectory'); document.getElementById('smartFileInput').removeAttribute('directory'); document.getElementById('smartFileInput').click();">
+            📄 Browse Files
+          </button>
+          <button class="btn btn-primary" onclick="document.getElementById('smartFileInput').setAttribute('webkitdirectory', ''); document.getElementById('smartFileInput').setAttribute('directory', ''); document.getElementById('smartFileInput').click();">
+            📁 Browse Folder
+          </button>
+        </div>
       </div>
 
-      <!-- Detection Results (Shows after upload) -->
-      <div class="detection-panel" id="detectionPanel" style="display: none;">
-        <h2>📋 Detected Files</h2>
-        <div id="detectedFiles"></div>
-        
-        <div class="action-suggestions">
-          <h3>💡 Suggested Actions:</h3>
-          <div id="suggestedActions"></div>
+      <!-- File browser (shows after upload) -->
+      <div id="detectionPanel" style="display: none;">
+        <div class="panel">
+          <div class="toolbar">
+            <nav id="breadcrumbs" class="breadcrumbs"></nav>
+            <button class="btn btn-secondary btn-sm" onclick="selectAllHere()">Select all</button>
+            <button class="btn btn-secondary btn-sm" onclick="clearSelection()">Clear</button>
+            <button class="btn btn-secondary btn-sm" onclick="resetUpload()">↩ New upload</button>
+          </div>
+          <div id="detectedFiles" class="file-grid"></div>
+          <div id="selectionInfo" class="selection-info"></div>
         </div>
+
+        <div class="panel" id="suggestedActions"></div>
+        <div class="panel" id="resultsPanel" style="display: none;"></div>
       </div>
 
       <!-- Tabs (Original features) -->
@@ -241,9 +263,14 @@
     <div class="loading-overlay" id="loadingOverlay" style="display: none;">
       <div class="spinner"></div>
       <p id="loadingText">Processing...</p>
+      <div id="jobControls" style="display: none;">
+        <div class="progress"><div id="progressBar"></div></div>
+        <button class="btn btn-secondary" onclick="cancelHashing()">Cancel</button>
+      </div>
     </div>
   </div>
 
+  <script src="media_hash.js"></script>
   <script src="renderer_smart.js"></script>
   <script src="renderer.js"></script>
 </body>

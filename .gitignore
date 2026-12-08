@@ -27,3 +27,6 @@ desktop.ini
 # Temporary files
 *.tmp
 *.temp
+
+# Built GPU helper (build_gpu.bat)
+native/*.exe
