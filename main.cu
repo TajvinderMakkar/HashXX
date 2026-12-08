@@ -1,7 +1,7 @@
 // ============================================================
 //  GPU HASHER ULTRA - 100% OFFLINE
 //  MD5/SHA-1/SHA-256/SHA3 + HMAC + Perceptual Image Hashing
-//  + Duplicate Finder + Integrity Monitor
+//  + Duplicate Finder + Integrity Monitor + Pixel Hash + Video Frame Hash
 //  Build: build.bat (or nvcc -O3 -arch=sm_75 main.cu -o GpuHasher.exe -Xcompiler "/EHsc" -Xlinker /SUBSYSTEM:WINDOWS)
 // ============================================================
 #define NOMINMAX
@@ -10,7 +10,12 @@
 #include <commdlg.h>
 #include <shlobj.h>
 #include <wincodec.h>
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
+#ifndef CPU_ONLY
 #include <cuda_runtime.h>
+#endif
 #include <bcrypt.h>
 #include <cstdint>
 #include <cstdio>
@@ -31,6 +36,9 @@
 #pragma comment(lib,"shell32.lib")
 #pragma comment(lib,"windowscodecs.lib")
 #pragma comment(lib,"ole32.lib")
+#pragma comment(lib,"mfplat.lib")
+#pragma comment(lib,"mfreadwrite.lib")
+#pragma comment(lib,"mfuuid.lib")
 
 #ifdef __CUDA_ARCH__
 #define TABLE __constant__
@@ -38,8 +46,24 @@
 #define TABLE static const
 #endif
 
+// CPU-only mode defines
+#ifdef CPU_ONLY
+#define __host__
+#define __device__
+#define __global__
+#define __forceinline__ inline
+#define __restrict__
+#endif
+
 template<typename T> static T mx(T a,T b){ return a>b?a:b; }
 template<typename T> static T mn(T a,T b){ return a<b?a:b; }
+
+// Forward declarations
+static std::wstring ToHex(const uint8_t* p,int n);
+bool GpuAvailable();
+bool GpuHashBatch(int n, uint8_t* buf, uint64_t bytes, const uint64_t* offs, const uint32_t* lens,
+                  int algo, uint8_t* out, bool hmac, const uint8_t* key, int keyLen, uint32_t rounds);
+static void CpuHashOne(const uint8_t* data, uint32_t len, int algo, uint8_t* out, uint32_t rounds, bool hmac, const std::vector<uint8_t>& key);
 
 // ================= HASH CONSTANTS =================
 TABLE uint32_t MD5_K[64] = {
@@ -354,6 +378,7 @@ __global__ void refKernel(const uint64_t* __restrict__ h, int n, uint64_t ref, i
 {
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i<n) dist[i]=__popc(h[i]^ref);
+}
 
 // ================= GPU LAUNCHER FUNCTIONS =================
 static char g_cudaErr[256]="";
@@ -385,9 +410,9 @@ bool GpuHashBatch(int n, uint8_t* buf, uint64_t bytes, const uint64_t* offs, con
         CUDACK(cudaMemcpy(d_offs,lofs.data(),(size_t)(cnt+1)*8,cudaMemcpyHostToDevice));
         CUDACK(cudaMemcpy(d_lens,lens+s,(size_t)cnt*4,cudaMemcpyHostToDevice));
         int threads=256;
-        int blocks=(cnt+threads-1)/threads;
-        if(hmac) hmacKernel<<<blocks,threads>>>(d_buf,d_offs,d_lens,d_key,keyLen,block,cnt,algo,d_out);
-        else     hashKernel<<<blocks,threads>>>(d_buf,d_offs,d_lens,cnt,algo,rounds,d_out);
+        int blocks_gpu=(cnt+threads-1)/threads;
+        if(hmac) hmacKernel<<<blocks_gpu,threads>>>(d_buf,d_offs,d_lens,d_key,keyLen,block,cnt,algo,d_out);
+        else     hashKernel<<<blocks_gpu,threads>>>(d_buf,d_offs,d_lens,cnt,algo,rounds,d_out);
         cudaError_t kerr=cudaGetLastError();
         if(kerr!=cudaSuccess){ snprintf(g_cudaErr,256,"Kernel: %s",cudaGetErrorString(kerr)); return false; }
         CUDACK(cudaMemcpy(out+(size_t)s*32,d_out,(size_t)cnt*32,cudaMemcpyDeviceToHost));
@@ -628,6 +653,213 @@ static bool IsImageExt(const std::wstring& f){
 }
 
 static int pop64(uint64_t x){int c=0;while(x){x&=x-1;c++;}return c;}
+
+// ================= PIXEL HASH & VIDEO DETECTION =================
+static bool IsVideoExt(const std::wstring& f){
+    const wchar_t* exts[]={L".mp4",L".avi",L".mov",L".wmv",L".mkv",L".flv",L".webm",L".m4v",L".mpg",L".mpeg"};
+    for(auto e:exts){
+        size_t n=wcslen(e);
+        if(f.size()>=n && _wcsicmp(f.c_str()+f.size()-n,e)==0) return true;
+    }
+    return false;
+}
+
+// Decode RGB pixels for pixel hash (returns RGBA)
+static bool DecodeRGBA(const wchar_t* path,std::vector<uint8_t>& rgba,int& w,int& h){
+    if(!InitWic()) return false;
+    IWICBitmapDecoder* dec=nullptr;
+    if(FAILED(g_wic->CreateDecoderFromFilename(path,nullptr,GENERIC_READ,
+               WICDecodeMetadataCacheOnDemand,&dec))) return false;
+    IWICBitmapFrameDecode* frame=nullptr;
+    if(FAILED(dec->GetFrame(0,&frame))){ dec->Release(); return false; }
+    UINT iw=0,ih=0; frame->GetSize(&iw,&ih);
+    
+    bool ok=false;
+    IWICFormatConverter* conv=nullptr;
+    if(SUCCEEDED(g_wic->CreateFormatConverter(&conv)) &&
+       SUCCEEDED(conv->Initialize(frame,GUID_WICPixelFormat32bppRGBA,WICBitmapDitherTypeNone,
+                                  nullptr,0,WICBitmapPaletteTypeMedianCut))){
+        rgba.resize((size_t)iw*ih*4);
+        ok=SUCCEEDED(conv->CopyPixels(nullptr,iw*4,(UINT)rgba.size(),rgba.data()));
+        conv->Release();
+    }
+    frame->Release(); dec->Release();
+    w=(int)iw; h=(int)ih;
+    return ok;
+}
+
+// Generate pixel hash using SHA-256 of all pixel data
+static std::wstring PixelHashOf(const wchar_t* path,int algo=2){
+    std::vector<uint8_t> rgba;
+    int w,h;
+    if(!DecodeRGBA(path,rgba,w,h)) return L"ERROR";
+    
+    std::vector<uint8_t> out(32);
+    // Use GPU if available, otherwise CPU
+    uint8_t* d_data=nullptr;
+    if(cudaMalloc(&d_data,rgba.size())==cudaSuccess){
+        cudaMemcpy(d_data,rgba.data(),rgba.size(),cudaMemcpyHostToDevice);
+        std::vector<uint64_t> offs={0,rgba.size()};
+        std::vector<uint32_t> lens={(uint32_t)rgba.size()};
+        if(GpuHashBatch(1,d_data,rgba.size(),offs.data(),lens.data(),algo,out.data(),false,nullptr,0,1)){
+            cudaFree(d_data);
+            return ToHex(out.data(),32);
+        }
+        cudaFree(d_data);
+    }
+    // CPU fallback
+    CpuHashOne(rgba.data(),(uint32_t)rgba.size(),algo,out.data(),1,false,{});
+    return ToHex(out.data(),32);
+}
+
+// ================= VIDEO FRAME EXTRACTION (Windows Media Foundation) =================
+static bool g_mfInitialized = false;
+
+static bool InitMF(){
+    if(g_mfInitialized) return true;
+    if(SUCCEEDED(MFStartup(MF_VERSION))){
+        g_mfInitialized = true;
+        return true;
+    }
+    return false;
+}
+
+// Extract single frame from video at given timestamp
+static bool ExtractVideoFrame(const wchar_t* path, LONGLONG timestamp, std::vector<uint8_t>& rgba, int& w, int& h){
+    if(!InitMF()) return false;
+    
+    IMFSourceReader* reader = nullptr;
+    if(FAILED(MFCreateSourceReaderFromURL(path, nullptr, &reader))) return false;
+    
+    // Configure to get RGB32 output
+    IMFMediaType* mediaType = nullptr;
+    MFCreateMediaType(&mediaType);
+    mediaType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+    mediaType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+    reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, mediaType);
+    mediaType->Release();
+    
+    // Seek to timestamp
+    PROPVARIANT var;
+    PropVariantInit(&var);
+    var.vt = VT_I8;
+    var.hVal.QuadPart = timestamp;
+    reader->SetCurrentPosition(GUID_NULL, var);
+    PropVariantClear(&var);
+    
+    // Read frame
+    IMFSample* sample = nullptr;
+    DWORD flags = 0;
+    if(FAILED(reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, nullptr, &flags, nullptr, &sample))){
+        reader->Release();
+        return false;
+    }
+    
+    if(!sample || (flags & MF_SOURCE_READERF_ERROR)){
+        if(sample) sample->Release();
+        reader->Release();
+        return false;
+    }
+    
+    IMFMediaBuffer* buffer = nullptr;
+    sample->ConvertToContiguousBuffer(&buffer);
+    
+    BYTE* data = nullptr;
+    DWORD length = 0;
+    buffer->Lock(&data, nullptr, &length);
+    
+    // Get dimensions
+    IMFMediaType* currentType = nullptr;
+    reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &currentType);
+    UINT32 width = 0, height = 0;
+    MFGetAttributeSize(currentType, MF_MT_FRAME_SIZE, &width, &height);
+    currentType->Release();
+    
+    w = (int)width;
+    h = (int)height;
+    rgba.assign(data, data + length);
+    
+    buffer->Unlock();
+    buffer->Release();
+    sample->Release();
+    reader->Release();
+    
+    return true;
+}
+
+// Extract N frames evenly distributed across video and generate hashes
+static bool VideoFrameHashes(const wchar_t* path, int numFrames, std::vector<std::wstring>& frameHashes, std::wstring& combinedHash, int algo=2){
+    if(!InitMF()) return false;
+    
+    IMFSourceReader* reader = nullptr;
+    if(FAILED(MFCreateSourceReaderFromURL(path, nullptr, &reader))) return false;
+    
+    // Get video duration
+    PROPVARIANT var;
+    PropVariantInit(&var);
+    if(FAILED(reader->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &var))){
+        reader->Release();
+        return false;
+    }
+    LONGLONG duration = var.hVal.QuadPart;
+    PropVariantClear(&var);
+    reader->Release();
+    
+    // Extract frames at intervals
+    frameHashes.clear();
+    std::vector<uint8_t> allFrameData;
+    
+    for(int i = 0; i < numFrames; i++){
+        LONGLONG timestamp = (duration * i) / numFrames;
+        std::vector<uint8_t> rgba;
+        int w, h;
+        
+        if(ExtractVideoFrame(path, timestamp, rgba, w, h)){
+            // Hash this frame
+            std::vector<uint8_t> frameHash(32);
+            uint8_t* d_data = nullptr;
+            if(cudaMalloc(&d_data, rgba.size()) == cudaSuccess){
+                cudaMemcpy(d_data, rgba.data(), rgba.size(), cudaMemcpyHostToDevice);
+                std::vector<uint64_t> offs = {0, rgba.size()};
+                std::vector<uint32_t> lens = {(uint32_t)rgba.size()};
+                if(GpuHashBatch(1, d_data, rgba.size(), offs.data(), lens.data(), algo, frameHash.data(), false, nullptr, 0, 1)){
+                    cudaFree(d_data);
+                    frameHashes.push_back(ToHex(frameHash.data(), 32));
+                    allFrameData.insert(allFrameData.end(), rgba.begin(), rgba.end());
+                    continue;
+                }
+                cudaFree(d_data);
+            }
+            // CPU fallback
+            CpuHashOne(rgba.data(), (uint32_t)rgba.size(), algo, frameHash.data(), 1, false, {});
+            frameHashes.push_back(ToHex(frameHash.data(), 32));
+            allFrameData.insert(allFrameData.end(), rgba.begin(), rgba.end());
+        }
+    }
+    
+    // Generate combined hash from all frame data
+    if(!allFrameData.empty()){
+        std::vector<uint8_t> combined(32);
+        uint8_t* d_data = nullptr;
+        if(cudaMalloc(&d_data, allFrameData.size()) == cudaSuccess){
+            cudaMemcpy(d_data, allFrameData.data(), allFrameData.size(), cudaMemcpyHostToDevice);
+            std::vector<uint64_t> offs = {0, allFrameData.size()};
+            std::vector<uint32_t> lens = {(uint32_t)allFrameData.size()};
+            if(GpuHashBatch(1, d_data, allFrameData.size(), offs.data(), lens.data(), algo, combined.data(), false, nullptr, 0, 1)){
+                cudaFree(d_data);
+                combinedHash = ToHex(combined.data(), 32);
+                return true;
+            }
+            cudaFree(d_data);
+        }
+        // CPU fallback
+        CpuHashOne(allFrameData.data(), (uint32_t)allFrameData.size(), algo, combined.data(), 1, false, {});
+        combinedHash = ToHex(combined.data(), 32);
+        return true;
+    }
+    
+    return false;
+}
 
 // ================= APP STATE & UTILITIES =================
 static const wchar_t* ALGO_NAME[4]={L"MD5",L"SHA-1",L"SHA-256",L"SHA3-256"};
@@ -995,6 +1227,7 @@ static void RunBaseline(const Job& job){
     }
     fclose(csv);
     AddResult(L"BASELINE CREATED",L"snapshot.csv",std::to_wstring(all.size())+L" files indexed",L"");
+}
 
 // ================= WORKER: VERIFY (Integrity Check) =================
 static void RunVerify(const Job& job){
@@ -1074,11 +1307,6 @@ static void RunVerify(const Job& job){
     AddResult(L"INTEGRITY CHECK",L"result",b,L"");
 }
 
-}
-
-}
-
-
 // ================= WORKER: IMAGE DUPLICATES =================
 static void RunImageDupes(const Job& job){
     std::vector<std::wstring> all;
@@ -1142,7 +1370,8 @@ static void RunImageDupes(const Job& job){
     
     FILE* hc=_wfopen(L"image_hashes.csv",L"wb");
     if(hc){
-        fprintf(hc,"\xEF\xBB\xBFfile,phash,ahash,dhash\n");
+        fprintf(hc,"\xEF\xBB\xBF");  // UTF-8 BOM
+        fprintf(hc,"file,phash,ahash,dhash\n");
         for(int i=0;i<N;i++) if(cis[i].ok){
             std::string p=WToUtf8(files[i]);
             std::string a=WToUtf8(ToHex((uint8_t*)&ph[i],8));
@@ -1275,6 +1504,8 @@ static DWORD WINAPI WorkerProc(void* param){
     delete job;
     InterlockedExchange(&g_busy,0);
     PostMessage(g_hwnd,WM_FINISHED,0,0);
+    return 0;
+}
 
 // ================= GUI GLOBALS & IDS =================
 #define ID_TEXT 100
@@ -1300,8 +1531,10 @@ static DWORD WINAPI WorkerProc(void* param){
 #define ID_IMGSIM 120
 #define ID_THRESH 121
 #define ID_CANCEL 122
+#define ID_PIXELHASH 123
+#define ID_FRAMEHASH 124
 
-static HWND g_text,g_algo,g_results,g_status,g_progress,g_verify,g_hmac,g_key,g_salt,g_useSalt,g_rounds,g_chunk,g_thresh;
+static HWND g_text,g_algo,g_results,g_status,g_progress,g_verifyText,g_hmac,g_key,g_salt,g_useSalt,g_rounds,g_chunk,g_thresh;
 static HFONT g_font,g_fontBold;
 static HBRUSH g_bgBrush,g_editBrush;
 
@@ -1318,7 +1551,7 @@ static void EnableControls(bool en){
     EnableWindow(GetDlgItem(g_hwnd,ID_VERIFYBTN),en);
     EnableWindow(GetDlgItem(g_hwnd,ID_IMGDUPES),en);
     EnableWindow(GetDlgItem(g_hwnd,ID_IMGSIM),en);
-    EnableWindow(g_verify,en);
+    EnableWindow(g_verifyText,en);
     EnableWindow(g_hmac,en);
     EnableWindow(g_key,en);
     EnableWindow(g_useSalt,en);
@@ -1335,7 +1568,7 @@ static Job* CollectJob(){
     j->algo=(sel==4)?-1:sel;
     
     wchar_t buf[2048];
-    GetWindowTextW(g_verify,buf,2048);
+    GetWindowTextW(g_verifyText,buf,2048);
     j->verify=buf;
     g_verify=j->verify;
     
@@ -1418,7 +1651,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
         y+=30;
         
         CreateWindowW(L"STATIC",L"Verify Hash:",WS_CHILD|WS_VISIBLE,10,y,120,20,hwnd,0,h,0);
-        g_verify=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",L"",WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL,
+        g_verifyText=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",L"",WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL,
                                  130,y,500,22,hwnd,(HMENU)ID_VERIFY,h,0);
         CreateWindowW(L"BUTTON",L"Benchmark",WS_CHILD|WS_VISIBLE,
                       640,y,130,24,hwnd,(HMENU)ID_BENCH,h,0);
@@ -1453,8 +1686,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
                                  290,y,50,22,hwnd,(HMENU)ID_THRESH,h,0);
         
         CreateWindowW(L"BUTTON",L"Create Baseline",WS_CHILD|WS_VISIBLE,
+                      640,y,130,24,hwnd,(HMENU)ID_BASELINE,h,0);
+        y+=30;
         
-        CreateWindowW(L"STATIC",L"",WS_CHILD|WS_VISIBLE,10,y,500,20,hwnd,0,h,0);
         CreateWindowW(L"BUTTON",L"Verify Snapshot",WS_CHILD|WS_VISIBLE,
                       640,y,130,24,hwnd,(HMENU)ID_VERIFYBTN,h,0);
         y+=30;
@@ -1463,8 +1697,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
                       10,y,180,28,hwnd,(HMENU)ID_IMGDUPES,h,0);
         CreateWindowW(L"BUTTON",L"Find Similar Images",WS_CHILD|WS_VISIBLE,
                       200,y,180,28,hwnd,(HMENU)ID_IMGSIM,h,0);
+        
+        // NEW: Pixel Hash and Frame Hash buttons
+        CreateWindowW(L"BUTTON",L"Pixel Hash (Image)",WS_CHILD|WS_VISIBLE,
+                      390,y,120,28,hwnd,(HMENU)ID_PIXELHASH,h,0);
+        CreateWindowW(L"BUTTON",L"Frame Hash (Video)",WS_CHILD|WS_VISIBLE,
+                      520,y,120,28,hwnd,(HMENU)ID_FRAMEHASH,h,0);
+        
         CreateWindowW(L"BUTTON",L"CANCEL",WS_CHILD|BS_DEFPUSHBUTTON,
-                      640,y,130,28,hwnd,(HMENU)ID_CANCEL,h,0);
+                      650,y,120,28,hwnd,(HMENU)ID_CANCEL,h,0);
         y+=35;
         
         CreateWindowW(L"STATIC",L"Results (double-click image pairs to open):",WS_CHILD|WS_VISIBLE,
@@ -1519,9 +1760,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
         }
         return TRUE;
     }
-
-                      640,y,130,24,hwnd,(HMENU)ID_BASELINE,h,0);
-        y+=30;
     
     case WM_COMMAND:{
         int id=LOWORD(wp), code=HIWORD(wp);
@@ -1630,6 +1868,59 @@ static LRESULT CALLBACK WndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
                 } else delete j;
             } else delete j;
         }
+        else if(id==ID_PIXELHASH){
+            // Pixel Hash - Select image file
+            wchar_t path[MAX_PATH]=L"";
+            OPENFILENAMEW ofn={sizeof(ofn),hwnd,0,L"Images\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.webp\0All Files\0*.*\0",0,0,0,path,MAX_PATH,0,0,0,0,
+                               OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST,0,0,0,0,0,0};
+            if(GetOpenFileNameW(&ofn)){
+                SetWindowTextW(g_status,L"Generating Pixel Hash...");
+                SendMessage(g_progress,PBM_SETPOS,50,0);
+                
+                std::wstring hash = PixelHashOf(path, 2); // SHA-256
+                std::wstring fname = path;
+                size_t pos = fname.find_last_of(L"\\/");
+                if(pos != std::wstring::npos) fname = fname.substr(pos+1);
+                
+                AddResult(fname, L"Pixel Hash (SHA-256)", hash, L"");
+                SendMessage(g_progress,PBM_SETPOS,100,0);
+                SetWindowTextW(g_status,L"Pixel Hash Complete!");
+            }
+        }
+        else if(id==ID_FRAMEHASH){
+            // Frame Hash - Select video file
+            wchar_t path[MAX_PATH]=L"";
+            OPENFILENAMEW ofn={sizeof(ofn),hwnd,0,L"Videos\0*.mp4;*.avi;*.mov;*.wmv;*.mkv;*.flv;*.webm;*.m4v;*.mpg;*.mpeg\0All Files\0*.*\0",0,0,0,path,MAX_PATH,0,0,0,0,
+                               OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST,0,0,0,0,0,0};
+            if(GetOpenFileNameW(&ofn)){
+                SetWindowTextW(g_status,L"Extracting Video Frames and Generating Hashes...");
+                SendMessage(g_progress,PBM_SETPOS,0,0);
+                
+                std::vector<std::wstring> frameHashes;
+                std::wstring combinedHash;
+                
+                if(VideoFrameHashes(path, 5, frameHashes, combinedHash, 2)){
+                    std::wstring fname = path;
+                    size_t pos = fname.find_last_of(L"\\/");
+                    if(pos != std::wstring::npos) fname = fname.substr(pos+1);
+                    
+                    // Add combined hash first
+                    AddResult(fname, L"Combined Video Hash", combinedHash, L"");
+                    
+                    // Add individual frame hashes
+                    for(size_t i = 0; i < frameHashes.size(); i++){
+                        wchar_t label[64];
+                        swprintf(label, 64, L"Frame %d Hash", (int)i+1);
+                        AddResult(fname, label, frameHashes[i], L"");
+                    }
+                    
+                    SendMessage(g_progress,PBM_SETPOS,100,0);
+                    SetWindowTextW(g_status,L"Video Frame Hashing Complete!");
+                } else {
+                    SetWindowTextW(g_status,L"Error: Failed to process video");
+                }
+            }
+        }
         else if(id==ID_CANCEL){
             g_cancel=true;
             SetWindowTextW(g_status,L"Canceling...");
@@ -1649,12 +1940,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
         break;
     }
 
-
-    return 0;
-}
-
-
-    
     case WM_RESULTS:{
         EnterCriticalSection(&g_cs);
         for(auto& r:g_new){

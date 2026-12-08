@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GPU Hasher Ultra</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-container">
+    <!-- Header -->
+    <header class="app-header">
+      <div class="header-content">
+        <h1>🚀 GPU Hasher Ultra</h1>
+        <p class="subtitle">100% Offline • GPU Accelerated • Privacy First</p>
+        <div class="gpu-status" id="gpuStatus">
+          <span class="status-dot"></span>
+          <span id="gpuText">Checking GPU...</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="main-content">
+      
+      <!-- Smart Upload Zone (New!) -->
+      <div class="smart-upload-zone" id="uploadZone">
+        <div class="upload-icon">📁</div>
+        <h2>Drop Files Here or Click to Upload</h2>
+        <p>Automatic detection: Images, Videos, Documents, Archives...</p>
+        <input type="file" id="smartFileInput" multiple hidden>
+        <button class="btn btn-primary" onclick="document.getElementById('smartFileInput').click()">
+          Browse Files
+        </button>
+      </div>
+
+      <!-- Detection Results (Shows after upload) -->
+      <div class="detection-panel" id="detectionPanel" style="display: none;">
+        <h2>📋 Detected Files</h2>
+        <div id="detectedFiles"></div>
+        
+        <div class="action-suggestions">
+          <h3>💡 Suggested Actions:</h3>
+          <div id="suggestedActions"></div>
+        </div>
+      </div>
+
+      <!-- Tabs (Original features) -->
+      <div class="tabs" id="tabsSection" style="display: none;">
+        <button class="tab-btn active" data-tab="text">Text Hash</button>
+        <button class="tab-btn" data-tab="file">File Hash</button>
+        <button class="tab-btn" data-tab="image">Pixel Hash</button>
+        <button class="tab-btn" data-tab="video">Frame Hash</button>
+        <button class="tab-btn" data-tab="benchmark">Benchmark</button>
+      </div>
+
+      <!-- Tab Contents (keep existing) -->
+      <div class="tab-content active" id="text-tab" style="display: none;">
+        <div class="card">
+          <h2>Text/Password Hashing</h2>
+          <div class="form-group">
+            <label for="textInput">Enter Text or Password:</label>
+            <textarea id="textInput" rows="4" placeholder="Enter text to hash..."></textarea>
+          </div>
+          
+          <div class="form-row">
+            <div class="form-group">
+              <label for="algoSelect">Algorithm:</label>
+              <select id="algoSelect">
+                <option value="md5">MD5</option>
+                <option value="sha1">SHA-1</option>
+                <option value="sha256" selected>SHA-256</option>
+                <option value="sha3">SHA3-256</option>
+              </select>
+            </div>
+            
+            <div class="form-group">
+              <label for="roundsInput">Rounds:</label>
+              <input type="number" id="roundsInput" value="1" min="1" max="1000000">
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label>
+              <input type="checkbox" id="hmacCheck">
+              HMAC Mode (with salt)
+            </label>
+          </div>
+
+          <div class="form-group" id="saltGroup" style="display: none;">
+            <label for="saltInput">Salt/Key:</label>
+            <input type="text" id="saltInput" placeholder="Enter salt...">
+          </div>
+
+          <button class="btn btn-primary" id="hashTextBtn">
+            <span class="btn-icon">🔐</span> Hash Text
+          </button>
+
+          <div class="result-box" id="textResult" style="display: none;">
+            <h3>Result:</h3>
+            <div class="hash-output" id="textHash"></div>
+            <button class="btn btn-secondary btn-sm" onclick="copyToClipboard('textHash')">
+              📋 Copy
+            </button>
+          </div>
+        </div>
+      </div>
+
+
+      <div class="tab-content" id="file-tab">
+        <div class="card">
+          <h2>File Hashing</h2>
+          <div class="form-group">
+            <label for="fileInput">Select File:</label>
+            <input type="file" id="fileInput" class="file-input">
+            <div class="file-name" id="fileName">No file selected</div>
+          </div>
+
+          <div class="form-row">
+            <div class="form-group">
+              <label for="fileAlgo">Algorithm:</label>
+              <select id="fileAlgo">
+                <option value="md5">MD5</option>
+                <option value="sha1">SHA-1</option>
+                <option value="sha256" selected>SHA-256</option>
+                <option value="sha3">SHA3-256</option>
+              </select>
+            </div>
+            
+            <div class="form-group">
+              <label for="fileRounds">Rounds:</label>
+              <input type="number" id="fileRounds" value="1" min="1" max="1000">
+            </div>
+          </div>
+
+          <button class="btn btn-primary" id="hashFileBtn">
+            <span class="btn-icon">📁</span> Hash File
+          </button>
+
+          <div class="result-box" id="fileResult" style="display: none;">
+            <h3>Result:</h3>
+            <div class="hash-output" id="fileHash"></div>
+            <button class="btn btn-secondary btn-sm" onclick="copyToClipboard('fileHash')">
+              📋 Copy
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab-content" id="image-tab">
+        <div class="card">
+          <h2>Image Pixel Hash</h2>
+          <p class="info">Hash the actual pixel data (RGBA values) of an image</p>
+          
+          <div class="form-group">
+            <label for="imageInput">Select Image:</label>
+            <input type="file" id="imageInput" class="file-input" accept="image/*">
+            <div class="file-name" id="imageName">No image selected</div>
+          </div>
+
+          <div class="form-group">
+            <label for="pixelAlgo">Algorithm:</label>
+            <select id="pixelAlgo">
+              <option value="sha256" selected>SHA-256</option>
+              <option value="sha3">SHA3-256</option>
+            </select>
+          </div>
+
+          <button class="btn btn-primary" id="pixelHashBtn">
+            <span class="btn-icon">🖼️</span> Hash Pixels
+          </button>
+
+          <div class="result-box" id="pixelResult" style="display: none;">
+            <h3>Pixel Hash:</h3>
+            <div class="hash-output" id="pixelHash"></div>
+            <button class="btn btn-secondary btn-sm" onclick="copyToClipboard('pixelHash')">
+              📋 Copy
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab-content" id="video-tab">
+        <div class="card">
+          <h2>Video Frame Hash</h2>
+          <p class="info">Extract and hash 5 frames from video</p>
+          
+          <div class="form-group">
+            <label for="videoInput">Select Video:</label>
+            <input type="file" id="videoInput" class="file-input" accept="video/*">
+            <div class="file-name" id="videoName">No video selected</div>
+          </div>
+
+          <div class="form-group">
+            <label for="frameAlgo">Algorithm:</label>
+            <select id="frameAlgo">
+              <option value="sha256" selected>SHA-256</option>
+              <option value="sha3">SHA3-256</option>
+            </select>
+          </div>
+
+          <button class="btn btn-primary" id="frameHashBtn">
+            <span class="btn-icon">🎬</span> Hash Frames
+          </button>
+
+          <div class="result-box" id="frameResult" style="display: none;">
+            <h3>Frame Hashes:</h3>
+            <div id="frameHashes"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab-content" id="benchmark-tab">
+        <div class="card">
+          <h2>GPU Benchmark</h2>
+          <p class="info">Test GPU vs CPU performance</p>
+          
+          <div class="form-group">
+            <label for="benchAlgo">Algorithm:</label>
+            <select id="benchAlgo">
+              <option value="md5">MD5</option>
+              <option value="sha1">SHA-1</option>
+              <option value="sha256" selected>SHA-256</option>
+              <option value="sha3">SHA3-256</option>
+            </select>
+          </div>
+
+          <button class="btn btn-primary" id="benchmarkBtn">
+            <span class="btn-icon">⚡</span> Run Benchmark
+          </button>
+
+          <div class="result-box" id="benchResult" style="display: none;">
+            <h3>Results:</h3>
+            <pre id="benchOutput"></pre>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Loading Overlay -->
+    <div class="loading-overlay" id="loadingOverlay" style="display: none;">
+      <div class="spinner"></div>
+      <p id="loadingText">Processing...</p>
+    </div>
+  </div>
+
+  <script src="renderer_smart.js"></script>
+  <script src="renderer.js"></script>
+</body>
+</html>
