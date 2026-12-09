@@ -8,6 +8,10 @@ const { runTool } = require('./tools');
 const { ffmpegAvailable } = require('./media_meta');
 const { reportHTML, writePDF } = require('./report');
 
+// A closed console (app started from a shortcut, or its output pipe closed) must not crash the app
+process.stdout.on('error', () => {});
+process.stderr.on('error', () => {});
+
 let mainWindow;
 
 function createWindow() {
@@ -17,6 +21,7 @@ function createWindow() {
     minWidth: 900,
     minHeight: 600,
     backgroundColor: '#1a1a1a',
+    icon: path.join(__dirname, '..', 'assets', 'icon.png'),
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,

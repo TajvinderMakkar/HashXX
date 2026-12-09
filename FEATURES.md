@@ -17,10 +17,22 @@ Everything listed here is implemented. The limits are what the current code does
 
 | Operation | Limits |
 |---|---|
-| MD5, SHA-1, SHA-256, SHA3-256 | Files are streamed, so there is no size limit in the design. 100 GB has not been tested |
+| MD5, SHA-1, SHA-256, SHA3-256 | Files are streamed, so there is no size limit in the design. A 100 GiB file was tested (see below) |
 | All Algorithms (one read of each file) | Same as above |
+| Choose Algorithms: tick any mix of MD5, SHA-1, SHA-256, SHA3-256, with 1, 100 or 1000 rounds | Works on any file, folder, photo or video (it hashes the file's bytes). Same limits as above |
 
-In Electron, SHA-256 runs at about 385 MB/s and SHA3-256 at about 64 MB/s on the test PC. MD5 and SHA-1 are not safe against deliberate tampering.
+In Electron, SHA-256 runs at about 290 to 385 MB/s, MD5 at about 600 MB/s and SHA3-256 at about 64 MB/s on the test PC. MD5 and SHA-1 are not safe against deliberate tampering.
+
+### 100 GiB test
+
+One file of exactly 100 GiB (107,374,182,400 bytes) was hashed, and every result matched hashes made independently with Python.
+
+| Engine | Algorithms | Time | Memory |
+|---|---|---|---|
+| CPU | MD5, SHA-1, SHA-256, SHA3-256 together | 30 min 26 s (SHA3 is the slow one) | 133 MB |
+| GPU (NVIDIA) | SHA-256 | 56 min (about 30 MB/s) | 40 MB |
+
+With several algorithms, each runs on its own thread, so the slowest one sets the time. SHA-256 alone on the CPU takes a few minutes for 100 GiB. The GPU was tested on 100 GiB with SHA-256 only. Other algorithms on the GPU give correct hashes on smaller files, but a 100 GiB run was not done. Times depend on the disk (this test used a USB SSD).
 
 ## Advanced hashing
 
@@ -91,7 +103,7 @@ No password-protected ZIPs or unusual ZIP compression methods. RAR, BZ2 and XZ h
 
 - NVIDIA only, built with `build_gpu.bat`. Tested only on an RTX 2050. Intel and AMD GPUs are detected but not used for hashing.
 - Used for normal and multi-round hashing. Works with files of any size.
-- It is not always faster:
+- A single file is hashed by one GPU thread, so one big file is slow (about 30 to 35 MB/s). Many files at once is where the GPU helps. It is not always faster:
 
 | Test | CPU | GPU |
 |---|---|---|

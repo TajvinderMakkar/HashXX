@@ -277,6 +277,27 @@
       </form>
     </dialog>
 
+    <!-- Choose several algorithms -->
+    <dialog id="algoDialog">
+      <form method="dialog">
+        <h3>Choose Algorithms</h3>
+        <p class="dialog-note">Every selected hash is made in one pass over the file.</p>
+        <label class="algo-option"><input type="checkbox" value="md5" checked> MD5</label>
+        <label class="algo-option"><input type="checkbox" value="sha1" checked> SHA-1</label>
+        <label class="algo-option"><input type="checkbox" value="sha256" checked> SHA-256</label>
+        <label class="algo-option"><input type="checkbox" value="sha3"> SHA3-256</label>
+        <select id="algoRounds">
+          <option value="1" selected>1 round (normal)</option>
+          <option value="100">100 rounds</option>
+          <option value="1000">1000 rounds</option>
+        </select>
+        <div class="upload-buttons">
+          <button type="submit" class="btn btn-primary">Hash</button>
+          <button type="button" class="btn btn-secondary" onclick="document.getElementById('algoDialog').close()">Cancel</button>
+        </div>
+      </form>
+    </dialog>
+
     <!-- Loading Overlay -->
     <div class="loading-overlay" id="loadingOverlay" style="display: none;">
       <div class="spinner"></div>

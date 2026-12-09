@@ -51,10 +51,10 @@ __host__ __device__ __forceinline__ uint32_t rotr32(uint32_t x,int c){return (x>
 __host__ __device__ __forceinline__ uint64_t rotl64(uint64_t x,int c){return (x<<c)|(x>>(64-c));}
 
 // ================= MD5 =================
-__host__ __device__ void md5_block(uint32_t st[4], const uint8_t* p){
-    uint32_t m[16];
-    for(int i=0;i<16;i++) m[i]=p[i*4]|(p[i*4+1]<<8)|(p[i*4+2]<<16)|((uint32_t)p[i*4+3]<<24);
+// m: the 16 little-endian words of one block
+__host__ __device__ void md5_words(uint32_t st[4], const uint32_t m[16]){
     uint32_t a=st[0],b=st[1],c=st[2],d=st[3];
+    #pragma unroll
     for(int i=0;i<64;i++){
         uint32_t f; int g;
         if(i<16){f=(b&c)|(~b&d); g=i;}
@@ -66,6 +66,12 @@ __host__ __device__ void md5_block(uint32_t st[4], const uint8_t* p){
         a=tmp;
     }
     st[0]+=a; st[1]+=b; st[2]+=c; st[3]+=d;
+}
+
+__host__ __device__ void md5_block(uint32_t st[4], const uint8_t* p){
+    uint32_t m[16];
+    for(int i=0;i<16;i++) m[i]=p[i*4]|(p[i*4+1]<<8)|(p[i*4+2]<<16)|((uint32_t)p[i*4+3]<<24);
+    md5_words(st,m);
 }
 
 __host__ __device__ void dev_md5(const uint8_t* msg, uint32_t len, uint8_t out[16]){
@@ -85,12 +91,15 @@ __host__ __device__ void dev_md5(const uint8_t* msg, uint32_t len, uint8_t out[1
 }
 
 // ================= SHA-1 =================
-__host__ __device__ void sha1_block(uint32_t st[5], const uint8_t* p){
+// in: the 16 big-endian words of one block
+__host__ __device__ void sha1_words(uint32_t st[5], const uint32_t in[16]){
     uint32_t w[80];
-    for(int i=0;i<16;i++)
-        w[i]=((uint32_t)p[i*4]<<24)|((uint32_t)p[i*4+1]<<16)|((uint32_t)p[i*4+2]<<8)|p[i*4+3];
+    #pragma unroll
+    for(int i=0;i<16;i++) w[i]=in[i];
+    #pragma unroll
     for(int i=16;i<80;i++){ uint32_t x=w[i-3]^w[i-8]^w[i-14]^w[i-16]; w[i]=rotl32(x,1); }
     uint32_t a=st[0],b=st[1],c=st[2],d=st[3],e=st[4];
+    #pragma unroll
     for(int i=0;i<80;i++){
         uint32_t f,k;
         if(i<20){f=(b&c)|(~b&d); k=0x5A827999;}
@@ -101,6 +110,13 @@ __host__ __device__ void sha1_block(uint32_t st[5], const uint8_t* p){
         e=d; d=c; c=rotl32(b,30); b=a; a=t;
     }
     st[0]+=a;st[1]+=b;st[2]+=c;st[3]+=d;st[4]+=e;
+}
+
+__host__ __device__ void sha1_block(uint32_t st[5], const uint8_t* p){
+    uint32_t w[16];
+    for(int i=0;i<16;i++)
+        w[i]=((uint32_t)p[i*4]<<24)|((uint32_t)p[i*4+1]<<16)|((uint32_t)p[i*4+2]<<8)|p[i*4+3];
+    sha1_words(st,w);
 }
 
 __host__ __device__ void dev_sha1(const uint8_t* msg, uint32_t len, uint8_t out[20]){
@@ -120,16 +136,19 @@ __host__ __device__ void dev_sha1(const uint8_t* msg, uint32_t len, uint8_t out[
 }
 
 // ================= SHA-256 =================
-__host__ __device__ void sha256_block(uint32_t st[8], const uint8_t* p){
+// in: the 16 big-endian words of one block
+__host__ __device__ void sha256_words(uint32_t st[8], const uint32_t in[16]){
     uint32_t w[64];
-    for(int i=0;i<16;i++)
-        w[i]=((uint32_t)p[i*4]<<24)|((uint32_t)p[i*4+1]<<16)|((uint32_t)p[i*4+2]<<8)|p[i*4+3];
+    #pragma unroll
+    for(int i=0;i<16;i++) w[i]=in[i];
+    #pragma unroll
     for(int i=16;i<64;i++){
         uint32_t s0=rotr32(w[i-15],7)^rotr32(w[i-15],18)^(w[i-15]>>3);
         uint32_t s1=rotr32(w[i-2],17)^rotr32(w[i-2],19)^(w[i-2]>>10);
         w[i]=w[i-16]+s0+w[i-7]+s1;
     }
     uint32_t a=st[0],b=st[1],c=st[2],d=st[3],e=st[4],f=st[5],g=st[6],h=st[7];
+    #pragma unroll
     for(int i=0;i<64;i++){
         uint32_t S1=rotr32(e,6)^rotr32(e,11)^rotr32(e,25);
         uint32_t ch=(e&f)^(~e&g);
@@ -140,6 +159,13 @@ __host__ __device__ void sha256_block(uint32_t st[8], const uint8_t* p){
         h=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;
     }
     st[0]+=a;st[1]+=b;st[2]+=c;st[3]+=d;st[4]+=e;st[5]+=f;st[6]+=g;st[7]+=h;
+}
+
+__host__ __device__ void sha256_block(uint32_t st[8], const uint8_t* p){
+    uint32_t w[16];
+    for(int i=0;i<16;i++)
+        w[i]=((uint32_t)p[i*4]<<24)|((uint32_t)p[i*4+1]<<16)|((uint32_t)p[i*4+2]<<8)|p[i*4+3];
+    sha256_words(st,w);
 }
 
 __host__ __device__ void dev_sha256(const uint8_t* msg, uint32_t len, uint8_t out[32]){
@@ -163,16 +189,25 @@ __host__ __device__ void dev_sha256(const uint8_t* msg, uint32_t len, uint8_t ou
 __host__ __device__ void keccak_f(uint64_t st[25]){
     for(int rnd=0;rnd<24;rnd++){
         uint64_t C[5],B[25];
+        #pragma unroll
         for(int x=0;x<5;x++) C[x]=st[x]^st[x+5]^st[x+10]^st[x+15]^st[x+20];
+        #pragma unroll
         for(int x=0;x<5;x++){
             uint64_t d=C[(x+4)%5]^rotl64(C[(x+1)%5],1);
+            #pragma unroll
             for(int y=0;y<25;y+=5) st[x+y]^=d;
         }
-        for(int x=0;x<5;x++)for(int y=0;y<5;y++){
+        #pragma unroll
+        for(int x=0;x<5;x++)
+        #pragma unroll
+        for(int y=0;y<5;y++){
             int idx=x+5*y;
             B[y+5*((2*x+3*y)%5)]=rotl64(st[idx],KECCAK_RHO[idx]);
         }
-        for(int x=0;x<5;x++)for(int y=0;y<5;y++)
+        #pragma unroll
+        for(int x=0;x<5;x++)
+        #pragma unroll
+        for(int y=0;y<5;y++)
             st[x+5*y]=B[x+5*y]^((~B[(x+1)%5+5*y])&B[(x+2)%5+5*y]);
         st[0]^=KECCAK_RC[rnd];
     }

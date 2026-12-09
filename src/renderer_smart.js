@@ -192,7 +192,8 @@ function suggestActions() {
       { id: 'hash-sha1', name: 'SHA-1 Hash', desc: '160-bit hash' },
       { id: 'hash-sha256', name: 'SHA-256 Hash', desc: 'Standard 256-bit (Recommended)' },
       { id: 'hash-sha3', name: 'SHA3-256 Hash', desc: 'Latest standard' },
-      { id: 'hash-all-algos', name: 'All Algorithms', desc: 'Generate all hashes at once' }
+      { id: 'hash-all-algos', name: 'All Algorithms', desc: 'Generate all hashes at once' },
+      { id: 'hash-multi', name: 'Choose Algorithms', desc: 'Tick any mix of MD5, SHA-1, SHA-256, SHA3' }
     ]
   });
   

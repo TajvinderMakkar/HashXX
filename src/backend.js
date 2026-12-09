@@ -100,17 +100,27 @@ function hashText(text, algorithm, rounds = 1) {
 
 // Hash file with rounds
 function hashFile(filePath, algorithm, rounds = 1) {
+  let fd;
   try {
-    let data = fs.readFileSync(filePath);
-    
-    for (let i = 0; i < rounds; i++) {
-      const hash = computeHash(data, algorithm);
-      data = Buffer.from(hash);
+    // Read in 4 MB pieces so a huge file never has to fit in memory
+    fd = fs.openSync(filePath, 'r');
+    const hasher = createHasher(algorithm);
+    const buffer = Buffer.allocUnsafe(4 * 1024 * 1024);
+    let length;
+    while ((length = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) {
+      hasher.update(buffer.subarray(0, length));
     }
-    
-    return data.toString();
+    let hex = hasher.digest();
+
+    for (let i = 1; i < rounds; i++) {
+      hex = computeHash(Buffer.from(hex), algorithm);
+    }
+
+    return hex;
   } catch (err) {
     throw new Error(`Cannot read file: ${err.message}`);
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 

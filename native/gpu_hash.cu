@@ -52,6 +52,26 @@ __device__ void block(State& s, int algo, const uint8_t* p)
     }
 }
 
+// Same, for blocks inside the chunk buffer: those are 8-byte aligned, so they
+// can be read a word at a time (much faster than byte by byte on a GPU)
+__device__ void blockAligned(State& s, int algo, const uint8_t* p)
+{
+    if (algo == 3) {
+        const uint64_t* q = (const uint64_t*)p;
+        #pragma unroll
+        for (int j = 0; j < 17; j++) s.k[j] ^= q[j];
+        keccak_f(s.k);
+        return;
+    }
+    const uint32_t* q = (const uint32_t*)p;
+    uint32_t w[16];
+    #pragma unroll
+    for (int i = 0; i < 16; i++) w[i] = algo == 0 ? q[i] : __byte_perm(q[i], 0, 0x0123);
+    if (algo == 0) md5_words(s.h, w);
+    else if (algo == 1) sha1_words(s.h, w);
+    else sha256_words(s.h, w);
+}
+
 // Pad the last partial block and write the digest
 __device__ void finish(State& s, int algo, const uint8_t* rest, uint32_t length, uint8_t* digest)
 {
@@ -100,7 +120,7 @@ __global__ void chunkKernel(State* states, const uint8_t* buf, const int* slots,
     else s = states[slot];
 
     const uint32_t full = length / size * size;
-    for (uint32_t o = 0; o < full; o += size) block(s, algo, data + o);
+    for (uint32_t o = 0; o < full; o += size) blockAligned(s, algo, data + o);
     s.total += length;
 
     if (length == CHUNK) {

@@ -40,8 +40,9 @@ function startGPU() {
 }
 
 async function runOnGPU(job, indexes, report) {
-  const gpu = startGPU();
-  job.stoppers.add(gpu.stop);
+  // One GPU process per algorithm, so several algorithms of the same file run side by side
+  const gpus = job.algorithms.map(() => startGPU());
+  gpus.forEach(g => job.stoppers.add(g.stop));
   const leftover = [];
   // Biggest first, so large files run side by side instead of one at the end
   const order = [...indexes].sort((a, b) => job.files[b].size - job.files[a].size);
@@ -52,23 +53,21 @@ async function runOnGPU(job, indexes, report) {
       const batch = order.slice(start, start + GPU_BATCH_FILES);
       const paths = batch.map(i => job.files[i].path);
       const hashes = batch.map(() => ({}));
+      const answered = batch.map(() => 0);
 
-      for (const [a, algorithm] of job.algorithms.entries()) {
-        const last = a === job.algorithms.length - 1;
-        await gpu.hash(paths, algorithm, job.rounds, (n, hex) => {
-          if (hex) hashes[n][algorithm] = hex;
-          if (!last) return;
-          // Anything the GPU could not read is retried on the CPU for a real error message
-          if (Object.keys(hashes[n]).length < job.algorithms.length) return leftover.push(batch[n]);
-          unconfirmed -= job.files[batch[n]].size;
-          report.result({ index: batch[n], hashes: hashes[n], engine: 'GPU' });
-        }, bytes => {
-          // every algorithm reads the files again, so each pass is a share of the work
-          const share = bytes / job.algorithms.length;
-          unconfirmed += share;
-          report.bytes(share);
-        });
-      }
+      await Promise.all(job.algorithms.map((algorithm, a) => gpus[a].hash(paths, algorithm, job.rounds, (n, hex) => {
+        if (hex) hashes[n][algorithm] = hex;
+        if (++answered[n] < job.algorithms.length) return;
+        // Anything the GPU could not read is retried on the CPU for a real error message
+        if (Object.keys(hashes[n]).length < job.algorithms.length) return leftover.push(batch[n]);
+        unconfirmed -= job.files[batch[n]].size;
+        report.result({ index: batch[n], hashes: hashes[n], engine: 'GPU' });
+      }, bytes => {
+        // every algorithm reads the files again, so each pass is a share of the work
+        const share = bytes / job.algorithms.length;
+        unconfirmed += share;
+        report.bytes(share);
+      })));
     }
   } catch (err) {
     if (!job.cancelled) report.warning(`GPU failed (${err.message}), CPU used instead`);
@@ -76,16 +75,26 @@ async function runOnGPU(job, indexes, report) {
     const finished = report.finished();
     return indexes.filter(i => !finished.has(i));
   } finally {
-    job.stoppers.delete(gpu.stop);
-    gpu.stop();
+    gpus.forEach(g => { job.stoppers.delete(g.stop); g.stop(); });
   }
   return leftover;
 }
 
 function runOnCPU(job, indexes, report) {
   if (indexes.length === 0 || job.cancelled) return Promise.resolve();
-  const size = Math.max(1, Math.min(4, os.cpus().length - 1, indexes.length));
+  const poolMax = Math.max(1, Math.min(8, os.cpus().length - 1));
+
+  // With only a few files, give each algorithm its own thread, so the slowest one
+  // (SHA3) is the only limit instead of all algorithms adding up on one core.
+  const split = job.algorithms.length > 1 && indexes.length < poolMax;
+  const groups = split ? job.algorithms.map(a => [a]) : [job.algorithms];
+  // Biggest files first, so a huge file never starts last
+  const files = [...indexes].sort((x, y) => job.files[y].size - job.files[x].size);
+  const tasks = files.flatMap(file => groups.map(algorithms => ({ file, algorithms })));
+  const state = new Map(files.map(file => [file, { left: groups.length, hashes: {}, error: null }]));
+
   let next = 0;
+  const size = Math.max(1, Math.min(poolMax, tasks.length));
 
   return Promise.all(Array.from({ length: size }, () => new Promise(resolve => {
     const worker = new Worker(path.join(__dirname, 'hash_worker.js'));
@@ -94,18 +103,24 @@ function runOnCPU(job, indexes, report) {
     job.stoppers.add(stop);
 
     const feed = () => {
-      if (job.cancelled || next >= indexes.length) {
+      if (job.cancelled || next >= tasks.length) {
         job.stoppers.delete(stop);
         return stop();
       }
-      current = indexes[next++];
-      worker.postMessage({ path: job.files[current].path, algorithms: job.algorithms, rounds: job.rounds, key: job.key });
+      current = tasks[next++];
+      worker.postMessage({ path: job.files[current.file].path, algorithms: current.algorithms, rounds: job.rounds, key: job.key });
     };
 
     worker.on('message', message => {
-      if (message.bytes) report.bytes(message.bytes);
+      // each task covers a share of the file's algorithms, so it counts for that share of the bytes
+      if (message.bytes) report.bytes(message.bytes * current.algorithms.length / job.algorithms.length);
       if (!message.done) return;
-      report.result({ index: current, hashes: message.hashes, error: message.error, engine: 'CPU' });
+      const file = state.get(current.file);
+      Object.assign(file.hashes, message.hashes);
+      file.error = file.error || message.error || null;
+      if (--file.left === 0) {
+        report.result({ index: current.file, hashes: file.hashes, error: file.error || undefined, engine: 'CPU' });
+      }
       feed();
     });
     worker.on('error', err => {

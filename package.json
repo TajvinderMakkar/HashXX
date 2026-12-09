@@ -1,7 +1,7 @@
 {
   "name": "gpu-hasher-ultra",
   "version": "1.0.0",
-  "description": "GPU-accelerated hashing tool with modern Electron UI and C++ CUDA backend",
+  "description": "Offline file hashing and inspection tool (Electron) with optional CUDA GPU hashing",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",

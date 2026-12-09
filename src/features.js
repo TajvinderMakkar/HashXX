@@ -89,6 +89,29 @@ async function runHMAC(files) {
   await runHashJob(files, [answer.algorithm], 1, answer.key);
 }
 
+// ---------- Several algorithms at once ----------
+function askAlgorithms() {
+  return new Promise(resolve => {
+    const dialog = document.getElementById('algoDialog');
+    const boxes = [...dialog.querySelectorAll('input[type=checkbox]')];
+    dialog.returnValue = '';
+    dialog.querySelector('form').onsubmit = () => dialog.returnValue = 'ok';
+    dialog.onclose = () => {
+      const algorithms = boxes.filter(b => b.checked).map(b => b.value);
+      resolve(dialog.returnValue === 'ok' && algorithms.length
+        ? { algorithms, rounds: Number(document.getElementById('algoRounds').value) }
+        : null);
+    };
+    dialog.showModal();
+  });
+}
+
+async function runMultiAlgo(files) {
+  const answer = await askAlgorithms();
+  if (!answer) return;
+  await runHashJob(files, answer.algorithms, answer.rounds);
+}
+
 // ---------- Merkle tree ----------
 // leaf = H(0x00 | path | 0x00 | file hash), node = H(0x01 | left | right).
 // An unpaired node moves up unchanged.
@@ -374,6 +397,7 @@ async function runAuditChain(files) {
 }
 
 const FEATURE_ACTIONS = {
+  'hash-multi': runMultiAlgo,
   'hash-hmac': runHMAC,
   'hash-merkle': runMerkle,
   'perceptual-hash': runPerceptual,

@@ -2,10 +2,10 @@
 
 A desktop app for hashing, comparing and inspecting files, built with Electron. It works offline: files are processed on your own computer.
 
-- 30 operations for general files, images, videos, documents and archives
+- 31 operations for general files, images, videos, documents and archives
 - Upload files or whole folders (including sub-folders) and tick exactly what to hash
 - File types are detected from file content, not only the extension
-- Large files are streamed in 4 MB chunks, with several worker threads
+- Large files are streamed in chunks, with several worker threads (a 100 GiB file was hashed on CPU and GPU, see FEATURES.md)
 - Shows the CPU, integrated GPU and dedicated GPU in the PC; optional CUDA hashing on NVIDIA
 - Results can be saved as CSV, JSON, PDF or HTML
 
