@@ -1,6 +1,7 @@
 // createHasher(algorithm) -> { update(data), digest() } for md5, sha1, sha256, sha3.
 // Electron's crypto (BoringSSL) has no SHA3, so SHA3-256 is implemented here.
 const crypto = require('crypto');
+const { Blake3, Crc32, XXH32 } = require('./extra_hashers');
 
 const RATE = 136; // SHA3-256 block size in bytes
 // Round constants as [low, high] 32-bit halves
@@ -208,9 +209,15 @@ class Sha3 {
   }
 }
 
+// Names the rest of the app uses for every supported algorithm
+const OPENSSL = { md5: 'md5', sha1: 'sha1', sha256: 'sha256', sha384: 'sha384', sha512: 'sha512' };
+const BUILT_IN = { sha3: Sha3, blake3: Blake3, crc32: Crc32, xxh32: XXH32 };
+const ALGORITHMS = [...Object.keys(OPENSSL), ...Object.keys(BUILT_IN)];
+
 function createHasher(algorithm) {
-  if (algorithm === 'sha3') return new Sha3();
-  const hash = crypto.createHash(['md5', 'sha1', 'sha256'].includes(algorithm) ? algorithm : 'sha256');
+  if (BUILT_IN[algorithm]) return new BUILT_IN[algorithm]();
+  if (!OPENSSL[algorithm]) throw new Error(`Unknown algorithm: ${algorithm}`);
+  const hash = crypto.createHash(OPENSSL[algorithm]);
   return {
     update(data) { hash.update(data); return this; },
     digest: () => hash.digest('hex')
@@ -220,7 +227,8 @@ function createHasher(algorithm) {
 // HMAC (keyed hash). SHA3 is built by hand, with its 136 byte block size.
 function createHmacHasher(algorithm, key) {
   if (algorithm !== 'sha3') {
-    const hmac = crypto.createHmac(['md5', 'sha1', 'sha256'].includes(algorithm) ? algorithm : 'sha256', key);
+    if (!OPENSSL[algorithm]) throw new Error(`HMAC is not available for ${algorithm}`);
+    const hmac = crypto.createHmac(OPENSSL[algorithm], key);
     return {
       update(data) { hmac.update(data); return this; },
       digest: () => hmac.digest('hex')
@@ -236,4 +244,4 @@ function createHmacHasher(algorithm, key) {
   };
 }
 
-module.exports = { createHasher, createHmacHasher };
+module.exports = { createHasher, createHmacHasher, ALGORITHMS };

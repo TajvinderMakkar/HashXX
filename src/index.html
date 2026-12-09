@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src blob:;">
-  <title>GPU Hasher Ultra</title>
+  <title>HashXX</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -14,56 +14,70 @@
       <div class="brand">
         <div class="logo">#</div>
         <div>
-          <h1>GPU Hasher Ultra</h1>
-          <p class="subtitle">100% Offline • Privacy First</p>
+          <h1>HashXX</h1>
+          <p class="subtitle">Hash &bull; verify &bull; inspect &bull; 100% offline, your files never leave this PC</p>
         </div>
       </div>
-      <div class="gpu-status" id="gpuStatus">
-        <span class="status-dot"></span>
-        <span id="gpuText">Checking GPU...</span>
+      <div class="header-actions">
+        <button class="icon-btn" id="textHashBtn" title="Hash a text or password">Aa&nbsp; Text hash</button>
+        <button class="icon-btn" id="themeBtn" title="Switch light / dark theme" aria-label="Switch theme"></button>
+        <button class="icon-btn" id="helpBtn" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
+        <div class="gpu-status" id="gpuStatus">
+          <span class="status-dot"></span>
+          <span id="gpuText">Checking hardware...</span>
+        </div>
       </div>
     </header>
 
     <!-- Main Content -->
     <main class="main-content">
-      
-      <!-- Device Selection Panel -->
-      <div class="panel" id="devicePanel">
-        <h2 class="panel-title">Processing Engine</h2>
+
+      <!-- Engine choice: one compact row -->
+      <div class="engine-bar" id="devicePanel">
+        <span class="engine-label" title="Auto uses the CPU, which is fastest for most files. The GPU is an optional extra: it only pays off with very many small files or many rounds, and only supports MD5, SHA-1, SHA-256 and SHA3. HMAC, Pixel and Frame hashes always run on the CPU.">Engine <span class="info-dot">i</span></span>
         <div id="deviceCards" class="device-grid"></div>
-        <p class="note">GPU har size ki file hash karta hai, par fayda bahut saari chhoti files ya zyada rounds me hi hai: badi files par CPU kaafi tez hai. HMAC, Pixel aur Frame hash CPU par chalte hain.</p>
       </div>
 
-      <!-- Smart Upload Zone (New!) -->
+      <!-- Start screen -->
       <div class="smart-upload-zone" id="uploadZone">
-        <div class="upload-icon">📁</div>
-        <h2>Drop Files/Folders Here or Click to Upload</h2>
-        <p>Automatic detection: Images, Videos, Documents, Archives...</p>
+        <div class="upload-icon">&#128193;</div>
+        <h2>Drop files or folders here</h2>
+        <p>or click to browse. File types are detected automatically.</p>
         <input type="file" id="smartFileInput" multiple webkitdirectory directory hidden>
         <div class="upload-buttons">
-          <button class="btn btn-primary" onclick="document.getElementById('smartFileInput').removeAttribute('webkitdirectory'); document.getElementById('smartFileInput').removeAttribute('directory'); document.getElementById('smartFileInput').click();">
-            📄 Browse Files
-          </button>
-          <button class="btn btn-primary" onclick="document.getElementById('smartFileInput').setAttribute('webkitdirectory', ''); document.getElementById('smartFileInput').setAttribute('directory', ''); document.getElementById('smartFileInput').click();">
-            📁 Browse Folder
-          </button>
+          <button class="btn btn-primary" id="browseFilesBtn">&#128196; Browse files</button>
+          <button class="btn btn-secondary" id="browseFolderBtn">&#128193; Browse folder</button>
         </div>
+        <ol class="steps">
+          <li><b>1</b> Add files or a folder</li>
+          <li><b>2</b> Tick what to hash</li>
+          <li><b>3</b> Press Hash, or pick another action</li>
+        </ol>
+        <p class="tip">Works with any size: a 100 GB file is read in small pieces. Ctrl+O files &bull; Ctrl+Shift+O folder</p>
       </div>
 
-      <!-- File browser (shows after upload) -->
+      <!-- File browser and actions (shown after upload) -->
       <div id="detectionPanel" style="display: none;">
-        <div class="panel">
-          <div class="toolbar">
-            <nav id="breadcrumbs" class="breadcrumbs"></nav>
-            <button class="btn btn-secondary btn-sm" onclick="selectAllHere()">Select all</button>
-            <button class="btn btn-secondary btn-sm" onclick="clearSelection()">Clear</button>
-            <button class="btn btn-secondary btn-sm" onclick="resetUpload()">↩ New upload</button>
-          </div>
-          <div id="detectedFiles" class="file-grid"></div>
-          <div id="selectionInfo" class="selection-info"></div>
+        <div class="workspace">
+          <section class="panel browser-pane">
+            <div class="toolbar">
+              <nav id="breadcrumbs" class="breadcrumbs"></nav>
+              <button class="btn btn-secondary btn-sm" onclick="selectAllHere()" title="Ctrl+A">Select all</button>
+              <button class="btn btn-secondary btn-sm" onclick="clearSelection()">Clear</button>
+              <button class="btn btn-secondary btn-sm" onclick="resetUpload()">&#8617; New upload</button>
+            </div>
+            <div class="filter-row">
+              <input type="search" id="fileSearch" placeholder="Search in this folder   ( / )" autocomplete="off">
+              <div id="typeChips" class="chips"></div>
+            </div>
+            <div id="detectedFiles" class="file-grid"></div>
+            <div id="selectionInfo" class="selection-info"></div>
+            <div id="typeStatus" class="type-status"></div>
+          </section>
+
+          <aside class="panel action-pane" id="suggestedActions"></aside>
         </div>
 
-        <div class="panel" id="suggestedActions"></div>
         <div class="panel" id="resultsPanel" style="display: none;"></div>
       </div>
 
@@ -77,7 +91,7 @@
       </div>
 
       <!-- Tab Contents (keep existing) -->
-      <div class="tab-content active" id="text-tab" style="display: none;">
+      <dialog id="textDialog" class="wide"><div class="tab-content active" id="text-tab" style="display: block;">
         <div class="card">
           <h2>Text/Password Hashing</h2>
           <div class="form-group">
@@ -92,7 +106,12 @@
                 <option value="md5">MD5</option>
                 <option value="sha1">SHA-1</option>
                 <option value="sha256" selected>SHA-256</option>
+                <option value="sha384">SHA-384</option>
+                <option value="sha512">SHA-512</option>
                 <option value="sha3">SHA3-256</option>
+                <option value="blake3">BLAKE3</option>
+                <option value="crc32">CRC32</option>
+                <option value="xxh32">xxHash32</option>
               </select>
             </div>
             
@@ -128,6 +147,8 @@
         </div>
       </div>
 
+      <button type="button" class="dialog-close" onclick="document.getElementById('textDialog').close()" aria-label="Close">&times;</button>
+      </dialog>
 
       <div class="tab-content" id="file-tab">
         <div class="card">
@@ -145,7 +166,12 @@
                 <option value="md5">MD5</option>
                 <option value="sha1">SHA-1</option>
                 <option value="sha256" selected>SHA-256</option>
+                <option value="sha384">SHA-384</option>
+                <option value="sha512">SHA-512</option>
                 <option value="sha3">SHA3-256</option>
+                <option value="blake3">BLAKE3</option>
+                <option value="crc32">CRC32</option>
+                <option value="xxh32">xxHash32</option>
               </select>
             </div>
             
@@ -263,16 +289,35 @@
     <dialog id="keyDialog">
       <form method="dialog">
         <h3>HMAC with Salt / Key</h3>
-        <input type="text" id="hmacKey" placeholder="Secret key or salt likho" autocomplete="off" required>
+        <input type="text" id="hmacKey" placeholder="Secret key or salt" autocomplete="off" required>
         <select id="hmacAlgo">
           <option value="sha256" selected>HMAC-SHA256</option>
           <option value="sha1">HMAC-SHA1</option>
+          <option value="sha384">HMAC-SHA384</option>
+          <option value="sha512">HMAC-SHA512</option>
           <option value="md5">HMAC-MD5</option>
           <option value="sha3">HMAC-SHA3-256</option>
         </select>
         <div class="upload-buttons">
           <button type="submit" class="btn btn-primary">Hash</button>
           <button type="button" class="btn btn-secondary" onclick="document.getElementById('keyDialog').close()">Cancel</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Verify against a known checksum -->
+    <dialog id="verifyDialog">
+      <form method="dialog">
+        <h3>Verify checksum</h3>
+        <p class="dialog-note">Paste the expected hash, or a checksum list (SHA256SUMS, *.md5, *.sha512 ...), or load a checksum file. The algorithm is detected from the length.</p>
+        <textarea id="verifyText" rows="6" placeholder="e3b0c442...  file.iso" spellcheck="false" autocomplete="off"></textarea>
+        <div class="upload-buttons">
+          <button type="button" class="btn btn-secondary" id="verifyLoadBtn">Load checksum file...</button>
+          <input type="file" id="verifyFile" hidden>
+        </div>
+        <div class="upload-buttons">
+          <button type="submit" class="btn btn-primary">Verify</button>
+          <button type="button" class="btn btn-secondary" onclick="document.getElementById('verifyDialog').close()">Cancel</button>
         </div>
       </form>
     </dialog>
@@ -285,7 +330,12 @@
         <label class="algo-option"><input type="checkbox" value="md5" checked> MD5</label>
         <label class="algo-option"><input type="checkbox" value="sha1" checked> SHA-1</label>
         <label class="algo-option"><input type="checkbox" value="sha256" checked> SHA-256</label>
+        <label class="algo-option"><input type="checkbox" value="sha384"> SHA-384</label>
+        <label class="algo-option"><input type="checkbox" value="sha512"> SHA-512</label>
         <label class="algo-option"><input type="checkbox" value="sha3"> SHA3-256</label>
+        <label class="algo-option"><input type="checkbox" value="blake3"> BLAKE3</label>
+        <label class="algo-option"><input type="checkbox" value="crc32"> CRC32</label>
+        <label class="algo-option"><input type="checkbox" value="xxh32"> xxHash32</label>
         <select id="algoRounds">
           <option value="1" selected>1 round (normal)</option>
           <option value="100">100 rounds</option>
@@ -297,6 +347,24 @@
         </div>
       </form>
     </dialog>
+
+    <!-- Shortcuts -->
+    <dialog id="helpDialog">
+      <h3>Keyboard shortcuts</h3>
+      <table class="keys">
+        <tr><td><kbd>Ctrl</kbd> <kbd>O</kbd></td><td>Browse files</td></tr>
+        <tr><td><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>O</kbd></td><td>Browse folder</td></tr>
+        <tr><td><kbd>Ctrl</kbd> <kbd>A</kbd></td><td>Select everything in this folder</td></tr>
+        <tr><td><kbd>/</kbd></td><td>Search files</td></tr>
+        <tr><td><kbd>Ctrl</kbd> <kbd>Enter</kbd></td><td>Hash the selected files</td></tr>
+        <tr><td><kbd>Esc</kbd></td><td>Cancel a running job / close a window</td></tr>
+        <tr><td><kbd>?</kbd></td><td>Show this list</td></tr>
+      </table>
+      <div class="upload-buttons"><button type="button" class="btn btn-primary" onclick="document.getElementById('helpDialog').close()">Got it</button></div>
+    </dialog>
+
+    <div id="dropOverlay"><div>Drop to add files or folders</div></div>
+    <div id="toasts" aria-live="polite"></div>
 
     <!-- Loading Overlay -->
     <div class="loading-overlay" id="loadingOverlay" style="display: none;">
@@ -313,5 +381,6 @@
   <script src="renderer_smart.js"></script>
   <script src="features.js"></script>
   <script src="renderer.js"></script>
+  <script src="ui.js"></script>
 </body>
 </html>

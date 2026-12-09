@@ -21,6 +21,7 @@ function createWindow() {
     minWidth: 900,
     minHeight: 600,
     backgroundColor: '#1a1a1a',
+    show: !process.env.HASHER_HEADLESS, // tests run with no visible window
     icon: path.join(__dirname, '..', 'assets', 'icon.png'),
     webPreferences: {
       nodeIntegration: false,
@@ -143,9 +144,22 @@ ipcMain.handle('hash-cancel', () => currentJob?.cancel());
 
 ipcMain.handle('detect-types', (event, paths) => detectTypes(paths));
 
-ipcMain.handle('save-csv', async (event, text) => {
+// File sizes for a whole folder at once; the browser's File.size is slow for thousands of files
+ipcMain.handle('stat-sizes', async (event, paths) => {
+  const sizes = new Array(paths.length).fill(-1);
+  let next = 0;
+  await Promise.all(Array.from({ length: 64 }, async () => {
+    while (next < paths.length) {
+      const i = next++;
+      try { sizes[i] = (await fs.promises.stat(paths[i])).size; } catch (err) { /* the File object is used instead */ }
+    }
+  }));
+  return sizes;
+});
+
+ipcMain.handle('save-csv', async (event, { text, name = 'hashes' }) => {
   const { filePath } = await dialog.showSaveDialog(mainWindow, {
-    defaultPath: 'hashes.csv',
+    defaultPath: `${name}.csv`,
     filters: [{ name: 'CSV', extensions: ['csv'] }]
   });
   if (!filePath) return { success: false };

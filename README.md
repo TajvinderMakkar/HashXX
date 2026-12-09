@@ -1,12 +1,15 @@
-# GPU Hasher Ultra
+# HashXX
 
-A desktop app for hashing, comparing and inspecting files, built with Electron. It works offline: files are processed on your own computer.
+HashXX is a desktop app for hashing, verifying, comparing and inspecting files, built with Electron. It works offline: files are processed on your own computer.
 
-- 31 operations for general files, images, videos, documents and archives
-- Upload files or whole folders (including sub-folders) and tick exactly what to hash
+- 9 hash algorithms: MD5, SHA-1, SHA-256, SHA-384, SHA-512, SHA3-256, BLAKE3, CRC32, xxHash32
+- Verify checksum: paste a hash or load a SHA256SUMS-style file and get MATCH / MISMATCH per file
+- 32 operations for general files, images, videos, documents and archives
+- Upload files or whole folders (including sub-folders), search and filter them, and tick exactly what to hash
+- Quick hash panel, light and dark theme, keyboard shortcuts, and a text/password hash window
 - File types are detected from file content, not only the extension
 - Large files are streamed in chunks, with several worker threads (a 100 GiB file was hashed on CPU and GPU, see FEATURES.md)
-- Shows the CPU, integrated GPU and dedicated GPU in the PC; optional CUDA hashing on NVIDIA
+- Runs fast on the CPU alone. The GPU is an optional extra: it shows the CPU, integrated GPU and dedicated GPU in the PC, and offers CUDA hashing on NVIDIA for MD5, SHA-1, SHA-256 and SHA3-256
 - Results can be saved as CSV, JSON, PDF or HTML
 
 The full list of features and their limits is in [FEATURES.md](FEATURES.md).
@@ -47,25 +50,25 @@ Build the CUDA helper, `native/gpu_hash.exe`:
 .\build_gpu.bat
 ```
 
-Without it the app hashes on the CPU. "Auto" also uses the CPU, which is faster for most work, especially large files.
+Without it the app hashes on the CPU. "Auto" also uses the CPU, which is faster for most work, especially large files. The GPU only supports MD5, SHA-1, SHA-256 and SHA3-256; any job that includes another algorithm runs on the CPU.
 
 ## How to use
 
 1. Pick an engine (Auto, CPU or GPU).
 2. Choose files or a folder, or drag and drop them.
 3. Tick the files and folders you want.
-4. Click an operation.
+4. Click an operation. To check a download, use "Verify" and paste the published hash.
 5. View the results and save them if needed.
 
 ## Project layout
 
 | Path | Contents |
 |---|---|
-| `src/main.js`, `src/preload.js` | Electron main process and the safe bridge to the UI |
-| `src/index.html`, `src/styles.css` | Interface |
+| `src/main.js`, `src/preload.js` | Electron 45 main process and the safe bridge to the UI |
+| `src/index.html`, `src/styles.css`, `src/ui.js` | Interface, theme, shortcuts, toasts |
 | `src/renderer.js`, `src/renderer_smart.js` | Upload, file browser, operations and results |
 | `src/features.js`, `src/media_hash.js` | HMAC, Merkle, duplicates, reports, audit chain, image and video hashing |
-| `src/hash_engine.js`, `src/hash_worker.js`, `src/hashers.js` | Streaming CPU and GPU hashing |
+| `src/hash_engine.js`, `src/hash_worker.js`, `src/hashers.js`, `src/extra_hashers.js` | Streaming CPU and GPU hashing |
 | `src/tools.js`, `src/zip.js`, `src/docs.js`, `src/media_meta.js` | Analysis, archives, documents and metadata |
 | `src/backend.js`, `src/detect.js`, `src/report.js` | Hardware detection, file type detection, PDF/HTML reports |
 | `native/gpu_hash.cu`, `native/hash_core.h` | CUDA (C++) hashing helper |

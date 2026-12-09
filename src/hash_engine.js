@@ -13,6 +13,8 @@ const os = require('os');
 // A packaged app cannot execute files from inside app.asar
 const GPU_EXE = path.join(__dirname, '..', 'native', 'gpu_hash.exe').replace('app.asar', 'app.asar.unpacked');
 const GPU_BATCH_FILES = 1024;
+// The CUDA helper implements these; everything else (SHA-2 512, BLAKE3, CRC32, xxHash) runs on the CPU
+const GPU_ALGORITHMS = ['md5', 'sha1', 'sha256', 'sha3'];
 
 const gpuBackendReady = () => fs.existsSync(GPU_EXE);
 
@@ -156,7 +158,7 @@ function createJob({ files, algorithms, rounds = 1, engine = 'auto', key }, onPr
     try {
       let forCPU = files.map((f, i) => i);
       // "auto" uses the CPU: it is the faster choice for hashing files
-      if (engine.startsWith('cuda') && !key && gpuBackendReady()) {
+      if (engine.startsWith('cuda') && !key && gpuBackendReady() && job.algorithms.every(a => GPU_ALGORITHMS.includes(a))) {
         forCPU = await runOnGPU(job, forCPU, report);
       }
       await runOnCPU(job, forCPU, report);

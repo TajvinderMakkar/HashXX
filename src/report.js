@@ -23,7 +23,7 @@ function reportHTML({ files, merkleRoot }) {
   th { background: #eef0ff; } td { overflow-wrap: anywhere; } tr { page-break-inside: avoid; }
   code { font-family: Consolas, monospace; font-size: 11px; }
 </style></head><body>
-<h1>GPU Hasher Ultra: Hash Report</h1>
+<h1>HashXX: Hash Report</h1>
 <p class="muted">Generated ${escapeHTML(new Date().toLocaleString())} on ${escapeHTML(os.hostname())}</p>
 <p><b>${files.length}</b> file(s), <b>${total.toLocaleString()}</b> bytes. ${Object.entries(types).map(([t, n]) => `${escapeHTML(t)}: ${n}`).join(', ')}</p>
 <p>Merkle root: <code>${escapeHTML(merkleRoot)}</code></p>

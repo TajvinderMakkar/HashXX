@@ -1,7 +1,7 @@
 {
-  "name": "gpu-hasher-ultra",
+  "name": "hashxx",
   "version": "1.0.0",
-  "description": "Offline file hashing and inspection tool (Electron) with optional CUDA GPU hashing",
+  "description": "HashXX: offline file hashing, checksum verification and inspection tool with 9 algorithms and optional CUDA GPU acceleration",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
@@ -15,15 +15,15 @@
     "electron",
     "crypto"
   ],
-  "author": "GPU Hasher Team",
+  "author": "HashXX",
   "license": "MIT",
   "devDependencies": {
-    "electron": "^28.3.3",
-    "electron-builder": "^24.9.1"
+    "electron": "^45.6.2",
+    "electron-builder": "^26.18.0"
   },
   "build": {
-    "appId": "com.gpuhasher.ultra",
-    "productName": "GPU Hasher Ultra",
+    "appId": "com.hashxx.app",
+    "productName": "HashXX",
     "win": {
       "target": [
         "nsis"

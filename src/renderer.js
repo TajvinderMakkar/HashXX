@@ -18,7 +18,7 @@ const jobs = new Map(); // jobId -> { file, state, element }
 async function renderDevicePanel() {
   try {
     const container = document.getElementById('deviceCards');
-    container.innerHTML = '<p class="note">Hardware detect ho raha hai...</p>';
+    container.innerHTML = '<p class="note">Detecting hardware...</p>';
     const devices = await window.api.getDevices();
     // A saved engine that no longer exists falls back to Auto
     const usable = ['auto', 'cpu', ...devices.gpus.filter(g => g.cuda && devices.gpuBackend).map(g => `cuda:${g.id}`)];
@@ -29,7 +29,7 @@ async function renderDevicePanel() {
     container.innerHTML = '';
     
     // Auto option
-    addDeviceCard('auto', 'Auto (Recommended)', 'Uses the CPU: fastest for most files', 'auto', false, saved, container);
+    addDeviceCard('auto', 'Auto', 'CPU, fastest for most files', 'auto', false, saved, container);
     
     // CPU
     addDeviceCard('cpu', devices.cpu.name, `${devices.cpu.threads} Threads`, 'cpu', false, saved, container);
@@ -109,116 +109,188 @@ function initSmartUpload() {
     uploadZone.classList.remove('drag-over');
   });
   
-  // Enhanced drop with folder support
-  uploadZone.addEventListener('drop', async (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    uploadZone.classList.remove('drag-over');
-    
-    const items = e.dataTransfer.items;
-    if (!items || items.length === 0) return;
-    
-    showLoading('Reading files and folders...');
-    const allFiles = [];
-    
-    const entries = Array.from(items)
-      .filter(item => item.kind === 'file')
-      .map(item => item.webkitGetAsEntry())
-      .filter(Boolean);
-    for (const entry of entries) {
-      await readEntryRecursive(entry, '', allFiles);
-    }
-    
-    hideLoading();
-    
-    if (allFiles.length === 0) {
-      alert('No files found!');
-      return;
-    }
-    
-    console.log(`Found ${allFiles.length} files (including subfolders)`);
-    
-    // Detect file types
-    const detectedFiles = allFiles.map(fileData => {
-      const detection = detectFileType(fileData.file);
-      return {
-        file: fileData.file,
-        name: fileData.file.name,
-        size: fileData.file.size,
-        type: detection.type,
-        icon: detection.icon,
-        extension: fileData.file.name.split('.').pop().toLowerCase(),
-        category: detection.category,
-        path: fileData.path,
-        fullPath: fileData.fullPath
-      };
-    });
-    
-    handleSmartUpload(detectedFiles);
-  });
+  uploadZone.addEventListener('drop', handleDrop);
   
   // File input change (folder support via webkitdirectory)
-  smartFileInput.addEventListener('change', (e) => {
+  smartFileInput.addEventListener('change', async (e) => {
     const files = Array.from(e.target.files);
     console.log('Files selected:', files.length);
-    if (files.length > 0) {
-      const detectedFiles = files.map(file => {
-        const detection = detectFileType(file);
-        return {
-          file: file,
-          name: file.name,
-          size: file.size,
-          type: detection.type,
-          icon: detection.icon,
-          extension: file.name.split('.').pop().toLowerCase(),
-          category: detection.category,
-          path: file.webkitRelativePath || ''
-        };
-      });
-      handleSmartUpload(detectedFiles);
+    if (files.length === 0) return;
+    assignInputPaths(files);
+
+    // sizes come from the main process: File.size is slow for thousands of files
+    const sizes = new Array(files.length).fill(-1);
+    if (window.api.statSizes) {
+      const STEP = 4000;
+      for (let start = 0; start < files.length; start += STEP) {
+        const part = await window.api.statSizes(files.slice(start, start + STEP).map(file => file.path));
+        part.forEach((size, i) => sizes[start + i] = size);
+      }
     }
+
+    const detectedFiles = files.map((file, i) => {
+      const detection = detectFileType(file);
+      return {
+        file: file,
+        name: file.name,
+        size: sizes[i] >= 0 ? sizes[i] : file.size,
+        type: detection.type,
+        icon: detection.icon,
+        extension: file.name.split('.').pop().toLowerCase(),
+        category: detection.category,
+        path: file.webkitRelativePath || ''
+      };
+    });
+    handleSmartUpload(detectedFiles);
   });
 }
 
-// Recursive folder reader
-async function readEntryRecursive(entry, relativePath, fileList) {
+// Drop of files or folders, on the start screen or anywhere in the window
+async function handleDrop(e) {
+  e.preventDefault();
+  e.stopPropagation();
+  document.getElementById('uploadZone').classList.remove('drag-over');
+
+  const items = e.dataTransfer.items;
+  if (!items || items.length === 0) return;
+  
+  showLoading('Reading files and folders...');
+  const topFiles = Array.from(e.dataTransfer.files);
+  const entries = Array.from(items)
+    .filter(item => item.kind === 'file')
+    .map(item => item.webkitGetAsEntry());
+  const lists = await Promise.all(entries.map(entry => entry ? readEntry(entry, '') : []));
+  const allFiles = lists.flat();
+  assignDropPaths(lists, topFiles, entries);
+  
+  hideLoading();
+  
+  if (allFiles.length === 0) {
+    alert('No files found!');
+    return;
+  }
+  
+  console.log(`Found ${allFiles.length} files (including subfolders)`);
+  
+  // Detect file types
+  const detectedFiles = allFiles.map(fileData => {
+    const detection = detectFileType(fileData.file);
+    return {
+      file: fileData.file,
+      name: fileData.file.name,
+      size: fileData.file.size,
+      type: detection.type,
+      icon: detection.icon,
+      extension: fileData.file.name.split('.').pop().toLowerCase(),
+      category: detection.category,
+      path: fileData.path,
+      fullPath: fileData.fullPath
+    };
+  });
+  
+  handleSmartUpload(detectedFiles);
+}
+
+// Reads a dropped file or folder; all files of a folder are opened side by side
+async function readEntry(entry, relativePath) {
   try {
     if (entry.isFile) {
       const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
-      fileList.push({ file, path: relativePath, fullPath: relativePath + file.name });
-    } else if (entry.isDirectory) {
+      return [{ file, path: relativePath, fullPath: relativePath + file.name }];
+    }
+    if (entry.isDirectory) {
       const reader = entry.createReader();
+      const found = [];
       // readEntries returns at most 100 at a time
       while (true) {
         const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
         if (batch.length === 0) break;
-        for (const child of batch) {
-          await readEntryRecursive(child, relativePath + entry.name + '/', fileList);
-        }
+        found.push(...await Promise.all(batch.map(child => readEntry(child, relativePath + entry.name + '/'))));
       }
+      return found.flat();
     }
   } catch (err) {
     console.error('Could not read', relativePath + entry.name, err);
   }
+  return [];
+}
+
+// ---------- File paths ----------
+// Newer Electron versions have no File.path; webUtils gives it, one call per file.
+// For thousands of files that is slow, so the path of one file gives all the others.
+function setPath(file, value) {
+  Object.defineProperty(file, 'path', { value, configurable: true });
+}
+const parentOf = full => full.slice(0, Math.max(full.lastIndexOf('\\'), full.lastIndexOf('/')));
+const separatorOf = full => full.includes('\\') ? '\\' : '/';
+
+// Applies `guess` to every file, but only if it matches the real path for the first and last file
+function applyGuessed(files, guess) {
+  const last = files.length - 1;
+  const ok = [0, last].every(i => guess(files[i], i) === window.api.pathFor(files[i]));
+  files.forEach((file, i) => setPath(file, ok ? guess(file, i) : window.api.pathFor(file)));
+}
+
+function assignInputPaths(files) {
+  if (!files.length || !window.api.pathFor) return;
+  const first = window.api.pathFor(files[0]);
+  const sep = separatorOf(first);
+  const relative = files[0].webkitRelativePath;
+  // with a folder, the relative path starts at the folder; otherwise all files share one directory
+  const base = relative ? first.slice(0, first.length - relative.length) : parentOf(first) + sep;
+  applyGuessed(files, file => base + (file.webkitRelativePath || file.name).split('/').join(sep));
+}
+
+function assignDropPaths(lists, topFiles, entries) {
+  if (!window.api.pathFor) return;
+  lists.forEach((list, i) => {
+    if (!list.length) return;
+    const top = topFiles.filter((f, k) => entries[k])[i];
+    const topPath = top && window.api.pathFor(top);
+    if (!topPath) return list.forEach(({ file }) => setPath(file, window.api.pathFor(file)));
+    const sep = separatorOf(topPath);
+    const parent = parentOf(topPath);
+    applyGuessed(list.map(item => item.file), (file, k) => parent + sep + list[k].fullPath.split('/').join(sep));
+  });
 }
 
 // Auto-detect file types and suggest actions
+// The file browser opens at once (types from the extension); the file contents are
+// checked in the background and the list updates when that finishes.
+let detectToken = 0;
+window.typesReady = Promise.resolve();
+
 async function handleSmartUpload(detectedFiles) {
   if (!detectedFiles || detectedFiles.length === 0) return;
-  
-  showLoading(`Detecting ${detectedFiles.length} file types...`);
-  try {
-    await applyContentTypes(detectedFiles);
-  } finally {
-    hideLoading();
-  }
-  
-  // Show the file browser (renderer_smart.js)
+
   displayDetectedFiles(detectedFiles);
-  
-  // Hide upload zone, show detection panel
   document.getElementById('uploadZone').style.display = 'none';
   document.getElementById('detectionPanel').style.display = 'block';
+
+  const token = ++detectToken;
+  window.typesReady = detectInBackground(detectedFiles, token);
+}
+
+async function detectInBackground(items, token) {
+  const status = document.getElementById('typeStatus');
+  const CHUNK = 1000;
+  let changed = false;
+  let lastRefresh = Date.now();
+  try {
+    for (let start = 0; start < items.length; start += CHUNK) {
+      if (token !== detectToken) return;
+      status.textContent = items.length > CHUNK ? `Checking file types... ${Math.floor(start / items.length * 100)}%` : '';
+      changed = await applyContentTypes(items.slice(start, start + CHUNK)) || changed;
+      if (changed && token === detectToken && Date.now() - lastRefresh > 1500) {
+        refreshTypes();
+        changed = false;
+        lastRefresh = Date.now();
+      }
+    }
+    if (changed && token === detectToken) refreshTypes();
+  } finally {
+    if (token === detectToken) status.textContent = '';
+  }
 }
 
 const TYPE_INFO = {
@@ -229,6 +301,7 @@ const TYPE_INFO = {
 // The file's own bytes win over its extension
 async function applyContentTypes(items) {
   const found = await window.api.detectTypes(items.map(item => item.file.path));
+  let changed = false;
   items.forEach((item, i) => {
     const category = found[i];
     if (!category || category === item.category) return;
@@ -238,7 +311,9 @@ async function applyContentTypes(items) {
     [item.type, item.icon] = TYPE_INFO[category];
     item.category = category;
     if (mismatch) item.type += ` (⚠ .${item.extension})`;
+    changed = true;
   });
+  return changed;
 }
 
 // Client-side file type detection
@@ -480,11 +555,11 @@ async function checkGPUStatus() {
   try {
     const { gpus } = await window.api.getDevices();
     const gpu = gpus.find(g => g.cuda) || gpus.find(g => g.kind === 'dgpu') || gpus[0];
-    statusEl.textContent = gpu ? `${gpu.name} detected` : 'No GPU found';
+    statusEl.textContent = gpu ? `${gpu.name} (optional boost)` : 'CPU mode (no GPU needed)';
     dotEl.style.background = gpu ? '#34d399' : '#f59e0b';
   } catch (err) {
     console.error('GPU check failed:', err);
-    statusEl.textContent = 'GPU check failed';
+    statusEl.textContent = 'CPU mode';
     dotEl.style.background = '#ef4444';
   }
 }
@@ -504,7 +579,7 @@ function hideLoading() {
 function copyToClipboard(elementId) {
   const text = document.getElementById(elementId).textContent;
   navigator.clipboard.writeText(text).then(() => {
-    alert('Copied to clipboard!');
+    toast('Copied to clipboard');
   }).catch(err => {
     console.error('Copy failed:', err);
   });

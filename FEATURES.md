@@ -6,26 +6,34 @@ Everything listed here is implemented. The limits are what the current code does
 
 | Feature | Limits |
 |---|---|
-| Upload files or folders, with drag and drop and sub-folders | Very large file counts have not been tested in the interface |
-| Folder browser with checkboxes and breadcrumbs | 500 rows per page |
+| Upload files or folders: browse buttons, or drop them anywhere in the window (sub-folders included) | The list opens at once; file contents are checked in the background (with a progress note). 20,000 files were tested: list, hashing in 5 s, CSV. Reading a very large folder can still take a while, because the system has to list every file (slower right after the files were first created or copied) |
+| Folder browser with checkboxes, breadcrumbs, search box and type filters (Images, Videos, Docs, Archives) | 500 rows per page |
+| Quick hash panel: tick algorithms, pick 1, 100 or 1000 rounds, press Hash | |
+| Actions grouped in tabs (Hash, Images, Videos, Docs, Archives, Analyze, Export) | Tabs for images, videos, docs and archives appear only when such files are selected |
+| Text hash window: hash a text or password, with rounds and HMAC | Text only, not files |
+| Light and dark theme, saved between runs | |
+| Keyboard shortcuts: Ctrl+O, Ctrl+Shift+O, Ctrl+A, /, Ctrl+Enter, Esc, ? | |
+| Toast messages instead of pop-up dialogs | |
 | File type detection from content | Known signatures only |
 | CPU / iGPU / dGPU detection and engine choice | Auto uses the CPU |
-| Progress bar and Cancel | |
-| Results list and Save CSV | 200 rows per page on screen; CSV has all rows |
+| Progress bar with speed and time left, and Cancel | The time left is an estimate |
+| Results list with filter box, Copy, Copy all and Save CSV | 200 rows per page on screen; CSV has all rows. The CSV is named after the uploaded folder (or the file), for example `Photos.csv` |
 
 ## Basic hashing
 
 | Operation | Limits |
 |---|---|
-| MD5, SHA-1, SHA-256, SHA3-256 | Files are streamed, so there is no size limit in the design. A 100 GiB file was tested (see below) |
+| MD5, SHA-1, SHA-256, SHA-384, SHA-512, SHA3-256, BLAKE3, CRC32, xxHash32 | Files are streamed, so there is no size limit in the design. A 100 GiB file was tested with MD5, SHA-1, SHA-256 and SHA3-256 (see below); the newer algorithms were tested on small and medium files only |
+| Verify checksum: paste a hash or a checksum list (GNU `hash  name`, `hash *name`, BSD `SHA256 (name) = hash`) or load a checksum file; shows MATCH, MISMATCH or "not selected" per file | The algorithm is guessed from the hash length. 64 characters could be SHA-256, SHA3-256 or BLAKE3, so all three are tried; 8 characters tries CRC32 and xxHash32. Files are matched by name only (the folder part is ignored). It does not download or look up hashes |
+| BLAKE3, CRC32, xxHash32 | BLAKE3 and xxHash32 are our own JavaScript code (BLAKE3 was checked against the official test vectors, xxHash32 against known values; both are slower than native C builds). Only xxHash32 is included, not xxHash64 or XXH3. These three, and SHA-384/512, run on the CPU only |
 | All Algorithms (one read of each file) | Same as above |
-| Choose Algorithms: tick any mix of MD5, SHA-1, SHA-256, SHA3-256, with 1, 100 or 1000 rounds | Works on any file, folder, photo or video (it hashes the file's bytes). Same limits as above |
+| Choose Algorithms: tick any mix of the nine algorithms, with 1, 100 or 1000 rounds | Works on any file, folder, photo or video (it hashes the file's bytes). Same limits as above |
 
 In Electron, SHA-256 runs at about 290 to 385 MB/s, MD5 at about 600 MB/s and SHA3-256 at about 64 MB/s on the test PC. MD5 and SHA-1 are not safe against deliberate tampering.
 
 ### 100 GiB test
 
-One file of exactly 100 GiB (107,374,182,400 bytes) was hashed, and every result matched hashes made independently with Python.
+One file of exactly 100 GiB (107,374,182,400 bytes) was hashed, and every result matched hashes made independently with Python. This was measured before the move to Electron 45; the hashing code did not change.
 
 | Engine | Algorithms | Time | Memory |
 |---|---|---|---|
@@ -39,7 +47,7 @@ With several algorithms, each runs on its own thread, so the slowest one sets th
 | Operation | Limits |
 |---|---|
 | 100 Rounds / 1000 Rounds (SHA-256) | Re-hashes the hex result. Not suitable for storing passwords, even though the card says "Password-strength hashing" |
-| HMAC with salt/key (SHA-256, SHA-1, MD5, SHA3-256) | CPU only. The key is not saved |
+| HMAC with salt/key (SHA-256, SHA-384, SHA-512, SHA-1, MD5, SHA3-256; not for BLAKE3, CRC32, xxHash32) | CPU only. The key is not saved |
 | Merkle Tree | Stops if any file cannot be read. Screen shows 100 entries per level |
 
 Merkle format: leaf = `SHA256(0x00 | path | 0x00 | file hash)`, node = `SHA256(0x01 | left | right)`. An odd node moves up unchanged.
@@ -116,7 +124,7 @@ These are single measurements on one PC. The first GPU run on new files once too
 ## Overall limits
 
 - Not production-ready.
-- Electron 28 is old and has known security advisories.
+- Electron 45 is the current version, and `npm audit` finds no problems in the app's own dependencies. The packaging tools (`electron-builder`) still have moderate advisories.
 - No installer, code signing or app icon. `npm run build` has not been tested.
 - No automated tests in the repository.
 - Tested on Windows 11 only.

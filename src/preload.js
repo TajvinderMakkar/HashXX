@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 // Expose protected methods that allow the renderer process to use
 // the ipcRenderer without exposing the entire object
@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('hash-progress', (event, progress) => callback(progress));
   },
   detectTypes: (paths) => ipcRenderer.invoke('detect-types', paths),
+  statSizes: (paths) => ipcRenderer.invoke('stat-sizes', paths),
   saveCSV: (text) => ipcRenderer.invoke('save-csv', text),
   runTool: (data) => ipcRenderer.invoke('run-tool', data),
   cancelTool: () => ipcRenderer.invoke('tool-cancel'),
@@ -22,5 +23,7 @@ contextBridge.exposeInMainWorld('api', {
   hashBytes: (data) => ipcRenderer.invoke('hash-bytes', data),
   benchmark: (data) => ipcRenderer.invoke('benchmark', data),
   getDevices: () => ipcRenderer.invoke('get-devices'),
-  selectEngine: (engine) => ipcRenderer.invoke('select-engine', engine)
+  selectEngine: (engine) => ipcRenderer.invoke('select-engine', engine),
+  // Newer Electron versions have no File.path; this gives the file's real path
+  pathFor: webUtils ? (file) => webUtils.getPathForFile(file) : undefined
 });
