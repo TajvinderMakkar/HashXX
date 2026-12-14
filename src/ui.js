@@ -53,9 +53,31 @@ document.addEventListener('DOMContentLoaded', () => {
     applyTheme(next);
   };
   document.getElementById('helpBtn').onclick = () => document.getElementById('helpDialog').showModal();
+  
+  // Settings: each change is saved at once; files already added stay
+  const algoList = document.getElementById('defaultAlgosList');
+  const refresh = () => { if (inBrowser()) suggestActions(); };
+  document.getElementById('settingsBtn').onclick = async () => {
+    algoList.innerHTML = QUICK_LIST.map(([key, label]) =>
+      `<label><input type="checkbox" value="${key}"${settings.algorithms().includes(key) ? ' checked' : ''}> ${label}</label>`).join('');
+    algoList.querySelectorAll('input').forEach(box => box.onchange = () => {
+      box.checked = toggleAlgorithm(box.value, box.checked);
+      refresh();
+    });
+    document.getElementById('settingRounds').value = String(settings.rounds());
+    document.getElementById('includeMetadata').checked = settings.metadata();
+    document.getElementById('masterHash').checked = settings.merkle();
+    document.getElementById('settingsDialog').showModal();
+    document.getElementById('systemInfoDisplay').textContent = await window.api.getMacAddress();
+  };
+  document.getElementById('settingRounds').onchange = e => { localStorage.setItem('rounds', e.target.value); refresh(); };
+  document.getElementById('includeMetadata').onchange = e => localStorage.setItem('includeMetadata', e.target.checked);
+  document.getElementById('masterHash').onchange = e => localStorage.setItem('masterHash', e.target.checked);
+  document.getElementById('traceBtn').onclick = () => runTrace();
+  applyTheme(localStorage.getItem('theme') || 'dark');
 
   const textDialog = document.getElementById('textDialog');
-  document.getElementById('textHashBtn').onclick = () => {
+  const openTextHash = () => {
     textDialog.showModal();
     document.getElementById('textInput').focus();
   };

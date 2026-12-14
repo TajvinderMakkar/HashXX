@@ -57,7 +57,7 @@ Without it the app hashes on the CPU. "Auto" also uses the CPU, which is faster 
 1. Pick an engine (Auto, CPU or GPU).
 2. Choose files or a folder, or drag and drop them.
 3. Tick the files and folders you want.
-4. Click an operation. To check a download, use "Verify" and paste the published hash.
+4. Press "Hash", "PDF report", "File details" or "Verify a hash" (other tools are under "More tools"). Settings holds all choices. Click an operation. To check a download, use "Verify" and paste the published hash.
 5. View the results and save them if needed.
 
 ## Project layout

@@ -1,5 +1,8 @@
 // Smart Upload Module - Auto-detect and suggest 25+ actions
 
+// Default algorithms: SHA-256, SHA-512, MD5
+const DEFAULT_ALGORITHMS = ['sha256', 'sha512', 'md5'];
+
 // File browser state
 let allItems = [];
 let selected = new Set(); // indexes into allItems
@@ -16,9 +19,11 @@ function formatDuration(seconds) {
 }
 
 function formatSize(bytes) {
-  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
-  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-  return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 10000) return `${bytes} bytes`;
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < 3) { value /= 1024; unit++; }
+  return `${value.toFixed(2)} ${['KB', 'MB', 'GB', 'TB'][unit]}`;
 }
 
 // Turn the flat file list into a folder tree
@@ -222,22 +227,50 @@ let hasFFmpeg = false;
 window.api.ffmpegAvailable().then(found => hasFFmpeg = found);
 
 let activeTab = 'hash';
-const quickAlgos = new Set(JSON.parse(localStorage.getItem('quickAlgos') || '["sha256"]'));
 const QUICK_LIST = [['md5', 'MD5'], ['sha1', 'SHA-1'], ['sha256', 'SHA-256'], ['sha384', 'SHA-384'], ['sha512', 'SHA-512'], ['sha3', 'SHA3-256'], ['blake3', 'BLAKE3'], ['crc32', 'CRC32'], ['xxh32', 'xxHash32']];
 
-// "Hash" button of the quick panel
+// Everything the user can customise lives in Settings (saved on this PC)
+const settings = {
+  algorithms() {
+    try {
+      const saved = JSON.parse(localStorage.getItem('algorithms'));
+      const valid = QUICK_LIST.map(([key]) => key).filter(key => saved?.includes(key));
+      return valid.length ? valid : [...DEFAULT_ALGORITHMS];
+    } catch (err) {
+      return [...DEFAULT_ALGORITHMS];
+    }
+  },
+  setAlgorithms: list => localStorage.setItem('algorithms', JSON.stringify(list)),
+  rounds: () => Number(localStorage.getItem('rounds') || 1),
+  metadata: () => localStorage.getItem('includeMetadata') !== 'false',
+  merkle: () => localStorage.getItem('masterHash') === 'true' // off until the user allows it
+};
+
+// The ticked algorithms, in a fixed order
+const selectedAlgorithms = () => QUICK_LIST.map(([key]) => key).filter(key => settings.algorithms().includes(key));
+
+function toggleAlgorithm(key, on) {
+  const chosen = new Set(settings.algorithms());
+  on ? chosen.add(key) : chosen.delete(key);
+  if (chosen.size) settings.setAlgorithms([...chosen]); // at least one stays on
+  return settings.algorithms().includes(key);
+}
+
+// The big "Hash" button
 async function quickHash() {
   await window.typesReady;
   const files = [...selected].sort((a, b) => a - b).map(id => allItems[id]);
-  if (!files.length || !quickAlgos.size) return;
-  const rounds = Number(document.getElementById('quickRounds')?.value || 1);
+  if (!files.length) return;
   try {
-    await runHashJob(files, QUICK_LIST.map(([key]) => key).filter(key => quickAlgos.has(key)), rounds);
+    await runHashJob(files, selectedAlgorithms(), settings.rounds());
   } catch (err) {
     endJob();
     alert('Error: ' + err.message);
   }
 }
+
+let showAllAlgorithms = false;
+let moreToolsOpen = false;
 
 function suggestActions() {
   const container = document.getElementById('suggestedActions');
@@ -246,52 +279,68 @@ function suggestActions() {
   if (detectedFiles.length === 0) {
     container.innerHTML = `
       <div class="empty-state">
-        <div class="empty-icon">☑</div>
-        <h3>Nothing selected yet</h3>
-        <p>Tick files or folders on the left. Hashing and other actions for them show up here.</p>
+        <h3>Tick the files you want</h3>
+        <p>Click the box next to a file or folder.</p>
         <p class="tip">Ctrl+A selects everything in the folder.</p>
       </div>`;
     return;
   }
   const totalSize = detectedFiles.reduce((sum, f) => sum + f.size, 0);
+  const chosen = settings.algorithms();
+  const visible = QUICK_LIST.filter(([key]) => showAllAlgorithms || DEFAULT_ALGORITHMS.includes(key) || chosen.includes(key));
+  const rounds = settings.rounds();
   container.innerHTML = `
     <div class="quick">
-      <div class="quick-head"><h3>Quick hash</h3><span>${detectedFiles.length} file${detectedFiles.length === 1 ? '' : 's'} • ${formatSize(totalSize)}</span></div>
-      <div class="chips algo-chips">${QUICK_LIST.map(([key, label]) =>
-        `<button class="chip${quickAlgos.has(key) ? ' active' : ''}" data-algo="${key}">${label}</button>`).join('')}</div>
-      <div class="quick-row">
-        <select id="quickRounds" title="Rounds: repeat the hash this many times">
-          <option value="1">1 round</option><option value="100">100 rounds</option><option value="1000">1000 rounds</option>
-        </select>
-        <button class="btn btn-secondary" id="quickVerifyBtn" title="Compare the file with a known checksum">✔ Verify</button>
-        <button class="btn btn-primary" id="quickHashBtn">▶ Hash ${detectedFiles.length === 1 ? 'file' : detectedFiles.length + ' files'}</button>
+      <div class="quick-head"><h3>Hashing Algorithm</h3><span>${detectedFiles.length} file${detectedFiles.length === 1 ? '' : 's'} • ${formatSize(totalSize)}</span></div>
+      <p class="tip">Click a name to turn it on or off.</p>
+      <div class="chips algo-chips">${visible.map(([key, label]) =>
+        `<button class="chip${chosen.includes(key) ? ' active' : ''}" data-algo="${key}" aria-pressed="${chosen.includes(key)}">${label}</button>`).join('')}
+        <button class="chip chip-more" id="moreAlgosBtn">${showAllAlgorithms ? '- Less' : '+ More'}</button>
       </div>
+      ${rounds > 1 ? `<p class="tip">${rounds} rounds (changed in Settings)</p>` : ''}
+      <button class="btn btn-primary btn-big" id="quickHashBtn">1. ▶ Hash ${detectedFiles.length === 1 ? 'file' : detectedFiles.length + ' files'}</button>
+      <button class="btn btn-primary btn-big" id="quickReportBtn">2. 📄 PDF report</button>
+      <button class="btn btn-secondary btn-big" id="quickDetailsBtn">ℹ File details</button>
+      <button class="btn btn-secondary btn-big" id="quickVerifyBtn" title="Compare the file with a known checksum">✔ Verify a hash</button>
     </div>
-    <div class="atabs"></div>
-    <div class="tabpanes"></div>`;
+    <button class="btn btn-secondary btn-big" id="moreToolsBtn" aria-expanded="${moreToolsOpen}">${moreToolsOpen ? '▲ Hide more tools' : '▼ More tools'}</button>
+    <div id="moreTools" style="display:${moreToolsOpen ? 'block' : 'none'}">
+      <div class="atabs"></div>
+      <div class="tabpanes"></div>
+    </div>`;
 
-  container.querySelectorAll('.algo-chips .chip').forEach(chip => {
+  document.getElementById('moreAlgosBtn').onclick = () => {
+    showAllAlgorithms = !showAllAlgorithms;
+    suggestActions();
+  };
+  container.querySelectorAll('.algo-chips .chip[data-algo]').forEach(chip => {
     chip.onclick = () => {
-      const key = chip.dataset.algo;
-      if (quickAlgos.has(key) && quickAlgos.size === 1) return; // at least one stays on
-      quickAlgos.has(key) ? quickAlgos.delete(key) : quickAlgos.add(key);
-      chip.classList.toggle('active', quickAlgos.has(key));
-      localStorage.setItem('quickAlgos', JSON.stringify([...quickAlgos]));
+      const on = toggleAlgorithm(chip.dataset.algo, !chip.classList.contains('active'));
+      chip.classList.toggle('active', on);
+      chip.setAttribute('aria-pressed', on);
     };
   });
   document.getElementById('quickHashBtn').onclick = quickHash;
-  document.getElementById('quickVerifyBtn').onclick = () => runVerify(uploadedFiles.length ? uploadedFiles : detectedFiles);
+  document.getElementById('quickReportBtn').onclick = () => executeAction('export-report', detectedFiles);
+  document.getElementById('quickDetailsBtn').onclick = () => executeAction('file-details', detectedFiles);
+  document.getElementById('quickVerifyBtn').onclick = () => executeAction('hash-verify', detectedFiles);
+  document.getElementById('moreToolsBtn').onclick = () => {
+    moreToolsOpen = !moreToolsOpen;
+    suggestActions();
+  };
   
   const count = group => detectedFiles.filter(f => groupOf(f) === group).length;
   const categories = { image: count('image'), video: count('video'), document: count('document'), archive: count('archive') };
 
-  // Actions grouped in tabs, so the list never gets long
+  // Actions grouped in tabs - with collapsible sections
   const tabs = [
     { key: 'hash', label: '🔐 Hash', sections: [
       { title: 'Basic', features: [
         { id: 'hash-md5', name: 'MD5 Hash', desc: 'Fast 128-bit hash' },
         { id: 'hash-sha1', name: 'SHA-1 Hash', desc: '160-bit hash' },
-        { id: 'hash-sha256', name: 'SHA-256 Hash', desc: 'Standard 256-bit (recommended)' },
+        { id: 'hash-sha256', name: 'SHA-256 Hash', desc: 'Standard 256-bit (recommended)' }
+      ] },
+      { title: 'Advanced Hashing', features: [
         { id: 'hash-sha3', name: 'SHA3-256 Hash', desc: 'Latest standard' },
         { id: 'hash-sha512', name: 'SHA-512 Hash', desc: '512-bit, strongest SHA-2' },
         { id: 'hash-blake3', name: 'BLAKE3 Hash', desc: 'Modern and very fast' },
@@ -299,47 +348,65 @@ function suggestActions() {
         { id: 'hash-verify', name: 'Verify Checksum', desc: 'Compare with a known hash or SHA256SUMS file' },
         { id: 'hash-multi', name: 'Choose Algorithms', desc: 'Any mix of MD5, SHA-1/384/512, SHA3, BLAKE3, CRC32, xxHash' }
       ] },
-      { title: 'Advanced', features: [
+      { title: 'Special', features: [
         { id: 'hash-rounds-100', name: '100 Rounds Hash', desc: 'Repeated hashing' },
         { id: 'hash-rounds-1000', name: '1000 Rounds Hash', desc: 'Slower, harder to brute force' },
         { id: 'hash-hmac', name: 'HMAC with Salt', desc: 'Keyed hash, needs a secret key' },
-        { id: 'hash-merkle', name: 'Merkle Tree', desc: 'One root hash for all files' }
+        { id: 'hash-merkle', name: 'Merkle Tree', desc: 'Sorts files by path, hashes each, then one master hash' },
+        { id: 'text-hash', name: 'Text/Password Hash', desc: 'Hash any text or password' }
       ] }
     ] }
   ];
-  if (categories.image > 0) tabs.push({ key: 'image', label: `🖼️ Images ${categories.image}`, sections: [{ features: [
-    { id: 'pixel-hash', name: 'Pixel Data Hash', desc: 'Hash the actual RGBA pixels' },
-    { id: 'perceptual-hash', name: 'Perceptual Hash', desc: 'Find similar-looking images' },
-    { id: 'image-metadata', name: 'Extract Metadata', desc: 'EXIF, size, format' },
-    { id: 'duplicate-images', name: 'Find Duplicates', desc: 'Same or near-same images' }
-  ] }] });
-  if (categories.video > 0) tabs.push({ key: 'video', label: `🎬 Videos ${categories.video}`, sections: [{ features: [
-    { id: 'frame-hash-5', name: 'Hash 5 Frames', desc: 'Sample key frames' },
-    { id: 'frame-hash-all', name: 'Hash All Frames', desc: 'Every frame (needs FFmpeg)' },
-    { id: 'video-metadata', name: 'Video Metadata', desc: 'Duration, codec, size' },
-    { id: 'video-fingerprint', name: 'Video Fingerprint', desc: 'Compact visual signature' }
-  ] }] });
-  if (categories.document > 0) tabs.push({ key: 'document', label: `📄 Docs ${categories.document}`, sections: [{ features: [
-    { id: 'doc-text-extract', name: 'Extract Text', desc: 'Read the text inside' },
-    { id: 'doc-metadata', name: 'Metadata', desc: 'Author, dates, properties' },
-    { id: 'doc-hash-pages', name: 'Hash Per Page', desc: 'One hash for every page' }
-  ] }] });
-  if (categories.archive > 0) tabs.push({ key: 'archive', label: `📦 Archives ${categories.archive}`, sections: [{ features: [
-    { id: 'archive-list', name: 'List Contents', desc: 'Show the files inside' },
-    { id: 'archive-hash-each', name: 'Hash Each File', desc: 'Hash everything inside' },
-    { id: 'archive-verify', name: 'Verify Integrity', desc: 'Check the archive is intact' }
-  ] }] });
-  tabs.push({ key: 'analyze', label: '🔍 Analyze', sections: [{ features: [
-    { id: 'compare-files', name: 'Compare Files', desc: 'Byte by byte, needs 2 or more' },
-    { id: 'duplicate-detect', name: 'Duplicate Detection', desc: 'Find identical files' },
-    { id: 'file-signature', name: 'File Signature', desc: 'Check the real type (magic bytes)' },
-    { id: 'entropy-analysis', name: 'Entropy Analysis', desc: 'Measure randomness' }
-  ] }] });
-  tabs.push({ key: 'export', label: '📊 Export', sections: [{ features: [
-    { id: 'export-json', name: 'Export JSON', desc: 'Hashes and Merkle root as JSON' },
-    { id: 'export-report', name: 'Generate Report', desc: 'Full PDF or HTML report' },
-    { id: 'chain-audit', name: 'Audit Chain', desc: 'Save now, verify changes later' }
-  ] }] });
+  if (categories.image > 0) tabs.push({ key: 'image', label: `🖼️ Images ${categories.image}`, sections: [
+    { title: 'Image Analysis', features: [
+      { id: 'pixel-hash', name: 'Pixel Data Hash', desc: 'Hash the actual RGBA pixels' },
+      { id: 'perceptual-hash', name: 'Perceptual Hash', desc: 'Find similar-looking images' },
+      { id: 'image-metadata', name: 'Extract Metadata', desc: 'EXIF, size, format' },
+      { id: 'duplicate-images', name: 'Find Duplicates', desc: 'Same or near-same images' }
+    ] }
+  ] });
+  
+  if (categories.video > 0) tabs.push({ key: 'video', label: `🎬 Videos ${categories.video}`, sections: [
+    { title: 'Video Analysis', features: [
+      { id: 'frame-hash-5', name: 'Hash 5 Frames', desc: 'Sample key frames' },
+      { id: 'frame-hash-all', name: 'Hash All Frames', desc: 'Every frame (needs FFmpeg)' },
+      { id: 'video-metadata', name: 'Video Metadata', desc: 'Duration, codec, size' },
+      { id: 'video-fingerprint', name: 'Video Fingerprint', desc: 'Compact visual signature' }
+    ] }
+  ] });
+  
+  if (categories.document > 0) tabs.push({ key: 'document', label: `📄 Docs ${categories.document}`, sections: [
+    { title: 'Document Tools', features: [
+      { id: 'doc-text-extract', name: 'Extract Text', desc: 'Read the text inside' },
+      { id: 'doc-metadata', name: 'Metadata', desc: 'Author, dates, properties' },
+      { id: 'doc-hash-pages', name: 'Hash Per Page', desc: 'One hash for every page' }
+    ] }
+  ] });
+  
+  if (categories.archive > 0) tabs.push({ key: 'archive', label: `📦 Archives ${categories.archive}`, sections: [
+    { title: 'Archive Tools', features: [
+      { id: 'archive-list', name: 'List Contents', desc: 'Show the files inside' },
+      { id: 'archive-hash-each', name: 'Hash Each File', desc: 'Hash everything inside' },
+      { id: 'archive-verify', name: 'Verify Integrity', desc: 'Check the archive is intact' }
+    ] }
+  ] });
+  
+  tabs.push({ key: 'analyze', label: '🔍 Analyze', sections: [
+    { title: 'Analysis Tools', features: [
+      { id: 'compare-files', name: 'Compare Files', desc: 'Byte by byte, needs 2 or more' },
+      { id: 'duplicate-detect', name: 'Duplicate Detection', desc: 'Find identical files' },
+      { id: 'file-signature', name: 'File Signature', desc: 'Check the real type (magic bytes)' },
+      { id: 'entropy-analysis', name: 'Entropy Analysis', desc: 'Measure randomness' }
+    ] }
+  ] });
+  
+  tabs.push({ key: 'export', label: '📊 Export', sections: [
+    { title: 'Export Options', features: [
+      { id: 'export-json', name: 'Export JSON', desc: 'Hashes and Merkle root as JSON' },
+      { id: 'export-report', name: 'Generate Report', desc: 'Full PDF or HTML report' },
+      { id: 'chain-audit', name: 'Audit Chain', desc: 'Save now, verify changes later' }
+    ] }
+  ] });
 
   const needsFFmpeg = new Set(['frame-hash-all', 'video-metadata']);
   if (!tabs.some(t => t.key === activeTab)) activeTab = 'hash';
@@ -363,6 +430,7 @@ function suggestActions() {
     tab.sections.forEach(section => {
       const sectionDiv = document.createElement('div');
       sectionDiv.className = 'feature-section';
+      
       if (section.title) sectionDiv.innerHTML = `<h4>${section.title}</h4>`;
       const grid = document.createElement('div');
       grid.className = 'feature-grid';
@@ -389,6 +457,13 @@ async function executeAction(actionId, files) {
   await window.typesReady; // the file types must be final first
   const uploadedFiles = files;
   if (!uploadedFiles || uploadedFiles.length === 0) return;
+  
+  // Text hash action
+  if (actionId === 'text-hash') {
+    document.getElementById('textDialog').showModal();
+    document.getElementById('textInput').focus();
+    return;
+  }
   
   if (actionId === 'pixel-hash' || actionId === 'frame-hash-5') showJob('Starting...');
   
@@ -673,8 +748,14 @@ function showResults(title, rows, note, actions = []) {
     };
   }
   save.onclick = async () => {
-    const saved = await window.api.saveCSV({ text: toCSV(rows), name: csvName() });
-    if (saved.success) { save.textContent = 'Saved ✓'; toast('CSV saved'); }
+    const saved = await window.api.saveCSV({
+      text: toCSV(rows), name: csvName(), fileCount: rows.length, algorithms: selectedAlgorithms()
+    });
+    if (saved.success) {
+      save.textContent = 'Saved ✓';
+      panel.querySelector('.note').textContent = `CSV saved. Report ID ${saved.id} • file hash (SHA-256) ${saved.hash}`;
+      toast('CSV saved');
+    }
     else if (saved.error) alert('Error: ' + saved.error);
   };
   copyAll.onclick = async () => {

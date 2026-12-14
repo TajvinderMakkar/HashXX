@@ -191,4 +191,4 @@ function allFrameHashes(file, signal) {
   });
 }
 
-module.exports = { imageMetadata, videoMetadata, allFrameHashes, ffmpegAvailable };
+module.exports = { parseTIFF, imageMetadata, videoMetadata, allFrameHashes, ffmpegAvailable };

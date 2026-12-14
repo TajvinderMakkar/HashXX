@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const backend = require('./backend');
@@ -6,7 +6,10 @@ const { createJob, gpuBackendReady } = require('./hash_engine');
 const { detectTypes } = require('./detect');
 const { runTool } = require('./tools');
 const { ffmpegAvailable } = require('./media_meta');
-const { reportHTML, writePDF } = require('./report');
+const { buildReport, saveReport, prepareCSV, saveCSVReport, traceReport } = require('./report');
+const { fileMetadata, fullMetadata } = require('./metadata');
+const { getMACAddress, displayMAC } = require('./system_info');
+const { formatDate } = require('./metadata');
 
 // A closed console (app started from a shortcut, or its output pipe closed) must not crash the app
 process.stdout.on('error', () => {});
@@ -22,7 +25,6 @@ function createWindow() {
     minHeight: 600,
     backgroundColor: '#1a1a1a',
     show: !process.env.HASHER_HEADLESS, // tests run with no visible window
-    icon: path.join(__dirname, '..', 'assets', 'icon.png'),
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
@@ -44,7 +46,10 @@ function createWindow() {
   });
 }
 
-app.whenReady().then(createWindow);
+app.whenReady().then(() => {
+  createWindow();
+  getMACAddress(); // read once now, so saving a report does not wait for it
+});
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
@@ -157,18 +162,28 @@ ipcMain.handle('stat-sizes', async (event, paths) => {
   return sizes;
 });
 
-ipcMain.handle('save-csv', async (event, { text, name = 'hashes' }) => {
-  const { filePath } = await dialog.showSaveDialog(mainWindow, {
-    defaultPath: `${name}.csv`,
-    filters: [{ name: 'CSV', extensions: ['csv'] }]
-  });
-  if (!filePath) return { success: false };
+// Saved reports can be shown in Explorer, and only those
+const savedReports = new Set();
+const reportInfo = (report, saved, hash) => {
+  if (saved.success) savedReports.add(saved.path);
+  return { ...saved, id: report.id, hash, mac: displayMAC(report.mac), madeOn: formatDate(new Date(report.createdAt)) };
+};
+
+ipcMain.handle('save-csv', async (event, { name = 'hashes', ...request }) => {
   try {
-    await fs.promises.writeFile(filePath, '\ufeff' + text, 'utf8');
-    return { success: true };
+    const report = await prepareCSV(request);
+    let hash;
+    const saved = await saveAs(`${name}_${report.id}.csv`, 'csv', async target => {
+      hash = await saveCSVReport(report, target, registryPath());
+    });
+    return reportInfo(report, saved, hash);
   } catch (err) {
     return { success: false, error: err.message };
   }
+});
+
+ipcMain.handle('show-report', (event, file) => {
+  if (savedReports.has(file)) shell.showItemInFolder(file);
 });
 
 // Document, archive, media and analysis tools, one file per call
@@ -207,11 +222,44 @@ ipcMain.handle('save-file', (event, { defaultName, extension, content, textId })
   saveAs(defaultName, extension, target =>
     fs.promises.writeFile(target, textId === undefined ? content : extractedTexts[textId], 'utf8')));
 
-ipcMain.handle('save-report', (event, { format, files, merkleRoot }) =>
-  saveAs(`hash-report.${format}`, format, target => {
-    const html = reportHTML({ files, merkleRoot });
-    return format === 'pdf' ? writePDF(BrowserWindow, html, target) : fs.promises.writeFile(target, html, 'utf8');
-  }));
+const registryPath = () => path.join(app.getPath('userData'), 'report-registry.json');
+
+// The report is built first, so that its ID can be the file name
+ipcMain.handle('save-report', async (event, request) => {
+  try {
+    const report = await buildReport(request);
+    const { format } = request;
+    let hash;
+    const saved = await saveAs(`${report.id}.${format}`, format, async target => {
+      hash = await saveReport(BrowserWindow, report, target, format, registryPath());
+    });
+    return reportInfo(report, saved, hash);
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
+
+ipcMain.handle('trace-report', async () => {
+  const { filePaths } = await dialog.showOpenDialog(mainWindow, {
+    properties: ['openFile'], filters: [{ name: 'HashXX report', extensions: ['pdf', 'csv', 'html'] }]
+  });
+  if (!filePaths?.length) return { success: false };
+  try {
+    return { success: true, name: path.basename(filePaths[0]), ...await traceReport(filePaths[0], registryPath()) };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
+
+ipcMain.handle('file-metadata', async (event, file, full) => {
+  try {
+    return { success: true, ...await (full ? fullMetadata : fileMetadata)(file) };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
+
+ipcMain.handle('get-mac-address', async () => displayMAC(await getMACAddress()));
 
 ipcMain.handle('open-json', async () => {
   const { filePaths } = await dialog.showOpenDialog(mainWindow, {

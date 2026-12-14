@@ -8,7 +8,7 @@ Everything listed here is implemented. The limits are what the current code does
 |---|---|
 | Upload files or folders: browse buttons, or drop them anywhere in the window (sub-folders included) | The list opens at once; file contents are checked in the background (with a progress note). 20,000 files were tested: list, hashing in 5 s, CSV. Reading a very large folder can still take a while, because the system has to list every file (slower right after the files were first created or copied) |
 | Folder browser with checkboxes, breadcrumbs, search box and type filters (Images, Videos, Docs, Archives) | 500 rows per page |
-| Quick hash panel: tick algorithms, pick 1, 100 or 1000 rounds, press Hash | |
+| Hashing Algorithm panel: click algorithm names, press Hash | Rounds are set in Settings |
 | Actions grouped in tabs (Hash, Images, Videos, Docs, Archives, Analyze, Export) | Tabs for images, videos, docs and archives appear only when such files are selected |
 | Text hash window: hash a text or password, with rounds and HMAC | Text only, not files |
 | Light and dark theme, saved between runs | |
@@ -18,6 +18,23 @@ Everything listed here is implemented. The limits are what the current code does
 | CPU / iGPU / dGPU detection and engine choice | Auto uses the CPU |
 | Progress bar with speed and time left, and Cancel | The time left is an estimate |
 | Results list with filter box, Copy, Copy all and Save CSV | 200 rows per page on screen; CSV has all rows. The CSV is named after the uploaded folder (or the file), for example `Photos.csv` |
+
+## Simple screen, report and file details
+
+| Feature | Limits |
+|---|---|
+| Main screen: Hashing Algorithm, Hash, PDF report, File details, Verify a hash; everything else under More tools | |
+| Settings: algorithms (default SHA-256, SHA-512, MD5), rounds, report options, engine, theme, MAC address | |
+| Full metadata button (in File details): every EXIF tag, all FFprobe stream and format fields, PDF XMP, Office properties, ZIP contents, program version info | Not a replacement for ExifTool: camera maker notes are not decoded. Up to 1000 lines per file |
+| File details: dates, size, real format, GPS, camera, author, software, video and audio data, DAV channel and time, WhatsApp chat counts and participants, log times, download address | Only what the file or the disk stores. It can be edited or missing. Video and audio details need FFmpeg. "Created on this disk" changes when a file is copied |
+| PDF / HTML report with watermark, MAC address instead of user name, only the chosen algorithms, sizes over 9999 bytes shown in KB / MB | The MAC address is of the PC making the report, not of the file's creator, and a MAC address can be faked |
+| Folder master hash (Merkle root) in reports and JSON | Off until allowed in Settings |
+| Report ID `HashXX-YY-MMMM-MACMACMA-DDHHMMSS` (year, month in binary, first 8 of the MAC, day and time) | Two reports made in the same second on one PC get the same ID |
+| Report hash: a `.sha256` file is written next to each PDF, HTML and CSV report | |
+| Every "Save CSV" carries the report ID, date, MAC address and report hash above the data, and can be traced | |
+| Trace report: says whether a saved report is genuine or changed, who made it and when | The list is kept on the PC that made the report. On another PC only the ID can be read, and the content is not verified. It is not a digital signature |
+
+Test results for 90 sample files are in [TEST_RESULTS.md](TEST_RESULTS.md).
 
 ## Basic hashing
 

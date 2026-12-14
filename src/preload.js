@@ -24,6 +24,10 @@ contextBridge.exposeInMainWorld('api', {
   benchmark: (data) => ipcRenderer.invoke('benchmark', data),
   getDevices: () => ipcRenderer.invoke('get-devices'),
   selectEngine: (engine) => ipcRenderer.invoke('select-engine', engine),
+  traceReport: () => ipcRenderer.invoke('trace-report'),
+  showReport: (file) => ipcRenderer.invoke('show-report', file),
+  fileMetadata: (file, full) => ipcRenderer.invoke('file-metadata', file, full),
+  getMacAddress: () => ipcRenderer.invoke('get-mac-address'),
   // Newer Electron versions have no File.path; this gives the file's real path
   pathFor: webUtils ? (file) => webUtils.getPathForFile(file) : undefined
 });

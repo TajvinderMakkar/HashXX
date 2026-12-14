@@ -1,3 +1,99 @@
+dialog {
+  border: none;
+  border-radius: 8px;
+  padding: 24px;
+  box-shadow: 0 10px 40px rgba(0,0,0,0.3);
+  background: var(--bg);
+  color: var(--text);
+  max-width: 600px;
+  min-width: 400px;
+}
+
+dialog::backdrop {
+  background: rgba(0,0,0,0.5);
+}
+
+dialog h3 {
+  margin: 0 0 16px 0;
+  font-size: 20px;
+}
+
+.settings-section {
+  margin: 20px 0;
+  padding: 16px;
+  background: var(--panel);
+  border-radius: 6px;
+  border: 1px solid var(--border);
+}
+
+.settings-section h4 {
+  margin: 0 0 12px 0;
+  font-size: 16px;
+  color: var(--accent);
+}
+
+.settings-section label {
+  display: block;
+  margin: 8px 0;
+  cursor: pointer;
+}
+
+.settings-section input[type="checkbox"] {
+  margin-right: 8px;
+  cursor: pointer;
+}
+
+.algo-settings {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.algo-settings label {
+  padding: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  transition: all 0.2s;
+}
+
+.algo-settings label:hover {
+  background: var(--hover);
+}
+
+.chip-more {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.chip-more:hover {
+  background: var(--accent);
+  color: white;
+}
+
+.feature-section-header {
+  cursor: pointer;
+  user-select: none;
+}
+
+.feature-section-header:hover {
+  color: var(--accent);
+}
+
+.toggle-icon {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.dialog-note {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 8px 0;
+  font-style: italic;
+}
+
 /* HashXX: dark theme by default, light theme with [data-theme="light"] */
 :root {
   --bg: #0d0f15;
@@ -537,3 +633,7 @@ textarea, #text-tab input[type="text"], #text-tab input[type="number"], #text-ta
   .subtitle { display: none; }
   .main-content { padding: 12px; }
 }
+
+.btn-big { display: block; width: 100%; margin-top: 8px; padding: 12px; font-size: 15px; }
+#moreTools { margin-top: 12px; }
+#settingsDialog { max-height: 85vh; overflow-y: auto; }

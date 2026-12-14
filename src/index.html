@@ -19,8 +19,8 @@
         </div>
       </div>
       <div class="header-actions">
-        <button class="icon-btn" id="textHashBtn" title="Hash a text or password">Aa&nbsp; Text hash</button>
-        <button class="icon-btn" id="themeBtn" title="Switch light / dark theme" aria-label="Switch theme"></button>
+        <button class="icon-btn" id="traceBtn" title="Check a saved report: who made it, when, and if it was changed">🔎 Trace report</button>
+        <button class="icon-btn" id="settingsBtn" title="Settings">⚙ Settings</button>
         <button class="icon-btn" id="helpBtn" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
         <div class="gpu-status" id="gpuStatus">
           <span class="status-dot"></span>
@@ -31,12 +31,6 @@
 
     <!-- Main Content -->
     <main class="main-content">
-
-      <!-- Engine choice: one compact row -->
-      <div class="engine-bar" id="devicePanel">
-        <span class="engine-label" title="Auto uses the CPU, which is fastest for most files. The GPU is an optional extra: it only pays off with very many small files or many rounds, and only supports MD5, SHA-1, SHA-256 and SHA3. HMAC, Pixel and Frame hashes always run on the CPU.">Engine <span class="info-dot">i</span></span>
-        <div id="deviceCards" class="device-grid"></div>
-      </div>
 
       <!-- Start screen -->
       <div class="smart-upload-zone" id="uploadZone">
@@ -53,6 +47,7 @@
           <li><b>2</b> Tick what to hash</li>
           <li><b>3</b> Press Hash, or pick another action</li>
         </ol>
+        <p class="tip">Photos, videos, CCTV/DVR recordings, audio, documents, WhatsApp chat exports, apps, logs and any other file</p>
         <p class="tip">Works with any size: a 100 GB file is read in small pieces. Ctrl+O files &bull; Ctrl+Shift+O folder</p>
       </div>
 
@@ -361,6 +356,51 @@
         <tr><td><kbd>?</kbd></td><td>Show this list</td></tr>
       </table>
       <div class="upload-buttons"><button type="button" class="btn btn-primary" onclick="document.getElementById('helpDialog').close()">Got it</button></div>
+    </dialog>
+
+    <!-- Settings: every customisation is here, and applies at once -->
+    <dialog id="settingsDialog">
+      <button type="button" class="dialog-close" onclick="document.getElementById('settingsDialog').close()" aria-label="Close">&times;</button>
+      <h3>Settings</h3>
+
+      <div class="settings-section">
+        <h4>Hashing algorithm</h4>
+        <p class="dialog-note">Normally SHA-256, SHA-512 and MD5.</p>
+        <div id="defaultAlgosList" class="algo-settings"></div>
+        <label>Rounds
+          <select id="settingRounds">
+            <option value="1">1 round (normal)</option>
+            <option value="100">100 rounds</option>
+            <option value="1000">1000 rounds</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="settings-section">
+        <h4>PDF report</h4>
+        <label><input type="checkbox" id="includeMetadata"> Add file details (dates, GPS, camera, author)</label>
+        <label><input type="checkbox" id="masterHash"> Add folder master hash (Merkle root)</label>
+      </div>
+
+      <div class="settings-section">
+        <h4>Engine</h4>
+        <p class="dialog-note">Auto is best for most files.</p>
+        <div id="deviceCards" class="device-grid"></div>
+      </div>
+
+      <div class="settings-section">
+        <h4>Look</h4>
+        <button type="button" class="btn btn-secondary btn-sm" id="themeBtn" aria-label="Switch theme"></button> Light / dark
+      </div>
+
+      <div class="settings-section">
+        <h4>This PC</h4>
+        <p>MAC address: <code id="systemInfoDisplay"></code></p>
+      </div>
+
+      <div class="upload-buttons">
+        <button type="button" class="btn btn-primary" onclick="document.getElementById('settingsDialog').close()">Done</button>
+      </div>
     </dialog>
 
     <div id="dropOverlay"><div>Drop to add files or folders</div></div>

@@ -165,7 +165,7 @@ async function runMerkle(files) {
   endJob();
 
   const root = levels[levels.length - 1][0];
-  const rows = [{ name: '🌳 Merkle root', lines: [['ROOT', root]] }];
+  const rows = [{ name: '🌳 Folder master hash', lines: [['MASTER HASH (Merkle root)', root]] }];
   levels.slice(0, -1).reverse().forEach((level, depth) => {
     const leaves = depth === levels.length - 2;
     rows.push({
@@ -300,21 +300,28 @@ async function saveText(defaultName, extension, content) {
   else if (saved.success) alert('Saved: ' + saved.path);
 }
 
+// Hashes with the algorithms chosen on screen. The master hash is made only if Settings allows it.
 async function collectRecords(files) {
-  const entries = await hashEntries(files, ['sha256', 'md5']);
+  const algorithms = selectedAlgorithms();
+  const needed = [...new Set([...algorithms, 'sha256'])];
+  const entries = await hashEntries(files, needed);
   if (!entries) return null;
   const records = entries.map(e => ({
-    file: e.name, type: e.type, size: e.size,
-    sha256: e.hashes?.sha256, md5: e.hashes?.md5, error: e.error
+    name: e.name, path: e.path, type: e.type, size: e.size, error: e.error,
+    hashes: e.error ? {} : Object.fromEntries(algorithms.map(a => [a, e.hashes[a]]))
   }));
+  let merkleRoot = null;
   const readable = entries.filter(e => !e.error);
-  const levels = readable.length ? await merkleLevels(readable) : [['-']];
-  return { records, merkleRoot: levels[levels.length - 1][0] };
+  if (settings.merkle() && readable.length === entries.length) {
+    const levels = await merkleLevels(readable);
+    merkleRoot = levels[levels.length - 1][0];
+  }
+  return { records, algorithms, merkleRoot };
 }
 
-const recordRows = records => records.map(r => ({
-  name: r.file, error: r.error,
-  lines: r.error ? [] : [['SHA256', r.sha256], ['MD5', r.md5]]
+const recordRows = data => data.records.map(r => ({
+  name: r.name, error: r.error,
+  lines: r.error ? [] : data.algorithms.map(a => [HASH_LABEL[a], r.hashes[a]])
 }));
 
 async function runExportJSON(files) {
@@ -322,23 +329,64 @@ async function runExportJSON(files) {
   if (!data) return;
   const content = JSON.stringify({
     generatedAt: new Date().toISOString(), fileCount: data.records.length,
-    merkleRoot: data.merkleRoot, files: data.records
+    algorithms: data.algorithms, ...(data.merkleRoot && { merkleRoot: data.merkleRoot }),
+    files: data.records.map(r => ({ file: r.name, type: r.type, size: r.size, ...r.hashes, error: r.error }))
   }, null, 2);
   const save = () => saveText('hashes.json', 'json', content);
-  showResults('Export JSON', recordRows(data.records), `${data.records.length} file(s) ready`, [['Save JSON', save]]);
+  showResults('Export JSON', recordRows(data), `${data.records.length} file(s) ready`, [['Save JSON', save]]);
   await save();
 }
 
-async function runReport(files) {
+// One click: hash, ask where to save, then show the ID and hash on screen
+async function runReport(files, format = 'pdf') {
   const data = await collectRecords(files);
   if (!data) return;
-  const save = async format => {
-    const saved = await window.api.saveReport({ format, files: data.records, merkleRoot: data.merkleRoot });
-    if (saved.error) alert('Error: ' + saved.error);
-    else if (saved.success) alert('Saved: ' + saved.path);
+  const save = async kind => {
+    showLoading('Making the report, please wait...');
+    let saved;
+    try {
+      saved = await window.api.saveReport({
+        format: kind, files: data.records, algorithms: data.algorithms,
+        merkleRoot: data.merkleRoot, includeMetadata: settings.metadata()
+      });
+    } finally {
+      hideLoading();
+    }
+    if (saved.error) return alert('Error: ' + saved.error);
+    show(saved.success ? saved : null);
   };
-  showResults('Report', recordRows(data.records), `${data.records.length} file(s) ready`,
-    [['Save PDF', () => save('pdf')], ['Save HTML', () => save('html')]]);
+  const show = saved => {
+    const first = saved
+      ? { name: '✅ Report saved', lines: [['Report ID', saved.id], ['Report file hash (SHA-256)', saved.hash], ['Made on', saved.madeOn], ['Made by (MAC address)', saved.mac], ['Saved as', saved.path]] }
+      : { name: 'Report not saved yet', lines: [['Next step', 'Press "Save PDF" and choose a folder']] };
+    showResults('PDF report', [first, ...recordRows(data)],
+      saved ? `Report ID ${saved.id}. "Trace report" at the top tells who made it and when.` : `${data.records.length} file(s) hashed.`,
+      [...(saved ? [['Show in folder', () => window.api.showReport(saved.path)]] : []),
+        ['Save PDF', () => save('pdf')], ['Save HTML', () => save('html')]]);
+  };
+  show(null);
+  await save(format);
+}
+
+async function runDetails(files, full = false) {
+  const rows = [];
+  showJob('Reading file details...');
+  for (const [i, item] of files.entries()) {
+    if (cancelled) break;
+    setProgress(i / files.length, `Reading file details ${i + 1} of ${files.length}`);
+    const meta = await window.api.fileMetadata(item.file.path, full);
+    rows.push({ name: itemName(item), lines: meta.success ? meta.rows : [], error: meta.success ? undefined : meta.error });
+  }
+  endJob();
+  showResults(full ? 'Full metadata' : 'File details', rows, 'Only what is really stored in each file or on this disk is listed.',
+    [[full ? 'Short details' : 'Full metadata', () => runDetails(files, !full)]]);
+}
+
+async function runTrace() {
+  const traced = await window.api.traceReport();
+  if (!traced.success) return traced.error && alert('Error: ' + traced.error);
+  document.getElementById('detectionPanel').style.display = 'block';
+  showResults('Trace report', [{ name: traced.name, lines: [['Result', traced.status], ...traced.rows] }], traced.status);
 }
 
 // Each entry's hash covers the previous one, so any edit breaks the chain
@@ -476,6 +524,7 @@ async function runVerify(files) {
 }
 
 const FEATURE_ACTIONS = {
+  'file-details': runDetails,
   'hash-verify': runVerify,
   'hash-multi': runMultiAlgo,
   'hash-hmac': runHMAC,
